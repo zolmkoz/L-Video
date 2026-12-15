@@ -63,7 +63,7 @@ pip install pyinstaller tkinterdnd2
 
 2. Đặt `lo_video.py`, `ffmpeg.exe` và `icon.ico` vào cùng thư mục dự án, sau đó chạy lệnh build:
 ```bash
-pyinstaller --noconfirm --onefile --windowed --name "Lò Video" --icon "icon.ico" --add-binary "ffmpeg.exe;." --add-data "icon.ico;." lo_video.py
+python -m PyInstaller --noconsole --onefile --name "Lò Video" --icon "icon.ico" --collect-all tkinterdnd2 --add-binary "ffmpeg.exe;." --add-data "icon.ico;." lo_video.py
 
 ```
 
