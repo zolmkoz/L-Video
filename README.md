@@ -1,6 +1,40 @@
-# Lò Video v1.0
+# Lò Video v1.4
 
 **Lò Video** là ứng dụng giao diện đồ họa (Tkinter) viết bằng Python, sử dụng **FFmpeg** để chuyển đổi, cắt/chia, ghép, đổi khung hình và nén âm thanh/video **hoàn toàn offline trên máy tính**. Ứng dụng hỗ trợ tăng tốc phần cứng (GPU) với cơ chế tự động rơi về CPU khi cần, hiển thị tiến độ và thời gian còn lại (ETA), tự động đặt tên file đầu ra để không ghi đè file cũ và lưu cấu hình người dùng tại `~/.lo_video.json`.
+
+---
+
+## Có gì mới trong v1.4
+
+* **Ghép nhiều camera không còn khung đen:** mỗi ô được lấp kín theo cách bạn chọn ở ô **Lấp ô / khung**: *Phủ kín (cắt mép)* (mặc định), *Nền mờ (thấy đủ hình)*, *Kéo giãn (có thể méo)* hoặc *Viền đen* (kiểu cũ).
+* **Khung ra tự khớp camera:** ô **Khung ra** mặc định *Tự động*: khung được dựng theo tỉ lệ thật của các camera và số cột × hàng được chọn sao cho ô ít bị cắt nhất. Có thể ép *Ngang 16:9*, *Dọc 9:16* hoặc *Vuông 1:1*. Các ô luôn bằng nhau và khít nhau; hàng cuối thiếu camera thì các ô của hàng đó giãn ra cho kín.
+* **Xem thử bố cục…:** dựng đúng một khung hình kết quả trước khi xuất, đổi tuỳ chọn rồi bấm *Làm mới* để so sánh.
+* Kiểu **Nối tiếp** cũng dùng được ô *Lấp khung* (mặc định vẫn là *Viền đen*, giữ nguyên hình).
+* **Nhanh hơn:** mỗi file chỉ đọc thông tin một lần (kết quả được nhớ lại), và thêm cả thư mục lớn được đọc 4 file cùng lúc.
+
+## Có gì mới trong v1.3
+
+* **Giao diện mới:** thanh chọn chức năng bên trái (nhóm *Chuyển đổi / Chỉnh sửa / Gửi đi*) thay cho hàng tab ngang; màu sáng phẳng, một màu nhấn xanh; danh sách trống có dòng hướng dẫn kéo thả; tuỳ chọn gom trong khung *Tuỳ chọn*.
+* Vùng dưới gọn lại: dòng thư mục lưu, một dòng cài đặt (GPU, chất lượng, chạy cùng lúc, tiếng báo), thanh tiến độ và các nút. *Gửi tới* và *Giới thiệu* nằm trong nút **Thêm ▾**.
+* Cửa sổ tự co theo màn hình nhỏ và tự căn giữa màn hình.
+
+## Có gì mới trong v1.2
+
+* **Sắp xếp danh sách** (nút *Sắp xếp ▾*): theo tên (số đúng thứ tự: 2 trước 10) hoặc theo giờ quay đọc từ tên file (`20261215_073121` hoặc `15122026_073121`); không đọc được thì lấy giờ sửa file. Nút **Thêm thư mục…** thêm cả thư mục video.
+* Tab **Ghép video** có thêm kiểu **Nhiều camera trên 1 màn hình**: xếp 2–5 camera, bố cục *Lưới đều* hoặc *1 hình lớn + các hình nhỏ*, tuỳ chọn lấy tiếng từ camera 1.
+* Tab mới **Sửa & lọc**: *Sửa file lỗi* (đóng gói lại nhanh, hoặc nén lại kỹ hơn) và *Khử nhiễu hình & tiếng* (Nhẹ/Vừa/Mạnh).
+* **Chạy cùng lúc 1–2 file** (ô ở dòng GPU). Hiệu quả khi bật GPU; chỉ chạy CPU thì thường không nhanh hơn.
+* Nút **Thêm vào menu Gửi tới**: bấm chuột phải file video trong Explorer → Gửi tới → Lò Video. Cũng mở được bằng cách chạy `Lò Video.exe đường_dẫn_file…`. App nhớ tab đang dùng lần trước.
+* Thanh tiến độ giờ tính cho cả lô file.
+
+## Có gì mới trong v1.1
+
+* File xuất được ghi ra tên tạm `.part`, chỉ đổi tên khi xong; huỷ hoặc đóng app giữa chừng không để lại file dở.
+* Bấm **Huỷ** có tác dụng ngay cả lúc app đang đọc thông tin file.
+* **Cắt chính xác** được bật mặc định (cắt nhanh có thể lệch vài giây vì khung hình then chốt).
+* Giao diện gọn hơn cho màn hình nhỏ (như 1366×768): nút Bắt đầu luôn hiện; chữ không bị mờ khi Windows phóng to.
+* Tab mới **Rút gọn**: *Tăng tốc (timelapse)* và *Bỏ đoạn tĩnh* cho video camera cố định.
+* **Mẫu có sẵn** ở tab Dọc ↔ Ngang (TikTok, YouTube, Facebook/Instagram) và Nén video (10 / 25 / 5 MB).
 
 ---
 
@@ -43,9 +77,6 @@ pip install tkinterdnd2
 4. Chạy ứng dụng:
 ```bash
 python lo_video.py
-```[cite: 6]
-
-
 ```
 
 
@@ -92,7 +123,7 @@ Mỗi tab đều có thanh công cụ quản lý danh sách đầu vào:
 
 ---
 
-### Chi tiết 7 tab chức năng
+### Chi tiết 9 tab chức năng
 
 #### 1. Âm thanh (`audio`)
 
@@ -153,7 +184,7 @@ Mỗi tab đều có thanh công cụ quản lý danh sách đầu vào:
 * **Tùy chọn**:
 * **Độ phân giải**: `Giữ nguyên`, `1080p`, `720p`, `480p`.
 * **Ghép nhanh (các file phải cùng thông số)**: dùng `concat` demuxer với `-c copy` (chỉ áp dụng khi các file có cùng codec video, kích thước khung hình, fps và thông số âm thanh; nếu khác thông số sẽ báo lỗi để bạn bỏ tick).
-* Khi **không** tick *Ghép nhanh*: chuẩn hóa kích thước, thêm viền đen nếu lệch tỉ lệ, đồng bộ fps và âm thanh stereo `48000 Hz` (tạo luồng âm thanh im lặng nếu video gốc không có tiếng), xuất file `*_ghep.mp4`.
+* Khi **không** tick *Ghép nhanh*: chuẩn hóa kích thước, lấp khung theo ô *Lấp khung* (mặc định thêm viền đen nếu lệch tỉ lệ), đồng bộ fps và âm thanh stereo `48000 Hz` (tạo luồng âm thanh im lặng nếu video gốc không có tiếng), xuất file `*_ghep.mp4`.
 
 
 
@@ -172,7 +203,7 @@ Mỗi tab đều có thanh công cụ quản lý danh sách đầu vào:
 
 * **Tùy chọn bổ sung**:
 * **Xem trước & chọn điểm cắt…**: mở cửa sổ xem từng khung hình (`640x360`), dùng thanh trượt, phím `←` / `→` hoặc các nút bước nhảy `5 giây`, `1 giây`, `0,1 giây` để đặt **Bắt đầu / Kết thúc**, sau đó bấm *Dùng cho ô Từ / Đến* hoặc *➕ Thêm đoạn vào danh sách*.
-* **Cắt chính xác (chậm hơn)**: nếu bỏ tick, app cắt nhanh không nén lại nhưng điểm cắt có thể lệch vài giây; nếu tick, app nén lại H.264/AAC để cắt chuẩn xác hơn.
+* **Cắt chính xác (chậm hơn, mặc định bật)**: nếu bỏ tick, app cắt nhanh không nén lại nhưng điểm cắt có thể lệch vài giây; nếu tick, app nén lại H.264/AAC để cắt chuẩn xác hơn.
 
 
 
@@ -187,6 +218,13 @@ Mỗi tab đều có thanh công cụ quản lý danh sách đầu vào:
 
 
 
+
+#### 8. Rút gọn (`shrink`)
+
+* **Công dụng**: rút ngắn video từ camera cố định. Video ra không có tiếng.
+* **Tăng tốc (timelapse)**: chọn `2x` đến `60x`. Khung hình xuất tối đa 30 fps.
+* **Bỏ đoạn tĩnh**: bỏ các khung hình gần như không đổi (`mpdecimate`). Chọn **Độ nhạy**: `Nhạy cao` giữ nhiều chuyển động nhỏ hơn, `Nhạy thấp` bỏ nhiều hơn. Chế độ này chưa hiện được phần trăm; xong sẽ ghi thời lượng còn lại ở cột Trạng thái.
+* File ra: `*_x8.mp4` (tăng tốc) hoặc `*_chuyendong.mp4` (bỏ đoạn tĩnh).
 
 ---
 

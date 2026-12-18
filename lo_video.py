@@ -1,6 +1,7 @@
 """Chuyển đổi, cắt, ghép âm thanh và video bằng FFmpeg, chạy hoàn toàn trên máy."""
 import base64
 import json
+import math
 import os
 import queue
 import re
@@ -11,6 +12,8 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, font, messagebox, ttk
 
@@ -24,7 +27,10 @@ except ImportError:
     winsound = None
 APP_NAME = "Lò Video"  # tên hiện trên cửa sổ và trong phần Giới thiệu
 AUTHOR = "Made by zolmkoz"  # người tạo app, hiện ở cuối cửa sổ và trong phần Giới thiệu
-VERSION = "1.0"
+VERSION = "1.4"
+UI_FONT = "Segoe UI"
+BG, ACCENT, TEXT, MUTED, LINE = "#f3f4f6", "#2563eb", "#111827", "#6b7280", "#d1d5db"
+SENDTO = Path(os.environ.get("APPDATA", ".")) / "Microsoft" / "Windows" / "SendTo" / "Lò Video.lnk"
 SETTINGS = Path.home() / ".lo_video.json"  # nơi ghi nhớ cài đặt
 
 QUALITY = {  # mức chất lượng: CRF/preset cho hình, bitrate hoặc mức nén cho tiếng
@@ -51,6 +57,8 @@ def load_settings():
         "gpu": bool(data.get("gpu", True)),
         "quality": data.get("quality") if data.get("quality") in QUALITY else DEFAULT_QUALITY,
         "sound": bool(data.get("sound", True)),
+        "parallel": 2 if data.get("parallel") == 2 else 1,
+        "tab": data["tab"] if isinstance(data.get("tab"), int) and data["tab"] >= 0 else 0,
     }
 
 
@@ -77,6 +85,19 @@ RATIOS = {  # tên: (rộng, cao, đuôi tên file)
     "Vuông 1:1": (1, 1, "_vuong"),
 }
 FITS = ["Nền mờ", "Viền đen", "Cắt vừa khung"]
+FIT_MODES = ["Phủ kín (cắt mép)", "Nền mờ (thấy đủ hình)", "Kéo giãn (có thể méo)", "Viền đen"]
+SHAPES = ["Tự động (khớp camera)", "Ngang 16:9", "Dọc 9:16", "Vuông 1:1"]
+SHRINK = ["Tăng tốc (timelapse)", "Bỏ đoạn tĩnh"]
+SPEEDS = ["2x", "4x", "8x", "16x", "32x", "60x"]
+SENS = {"Nhạy cao": (384, 192), "Vừa": (768, 320), "Nhạy thấp": (1536, 640)}  # ngưỡng mpdecimate
+ORIENT_PRESETS = {  # mẫu: (tỉ lệ, kiểu lấp khung, độ phân giải)
+    "Tự chọn": None,
+    "TikTok / Reels / Shorts": ("Dọc 9:16", "Nền mờ", "1080p"),
+    "YouTube": ("Ngang 16:9", "Nền mờ", "1080p"),
+    "Facebook / Instagram (vuông)": ("Vuông 1:1", "Nền mờ", "1080p"),
+}
+ZIP_PRESETS = {"Tự nhập": None, "Email · 10 MB": 10, "Zalo / Messenger · 25 MB": 25,
+               "Gửi nhanh · 5 MB": 5}
 CUT_MODES = ["Cắt một đoạn (Từ - Đến)", "Cắt nhiều đoạn",
              "Chia thành N phần bằng nhau", "Chia mỗi phần dài X"]
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # ẩn cửa sổ đen trên Windows
@@ -154,8 +175,18 @@ def fmt_time(sec):
     return text + (f"{tenth:.1f}"[1:] if tenth else "")
 
 
+_PROBES = {}  # nhớ kết quả đọc file: mỗi file chỉ phải đọc một lần, kể cả khi xử lý lô lớn
+
+
 def probe(ffmpeg, path):
     """Đọc thời lượng, hình và tiếng của một file."""
+    try:
+        st = Path(path).stat()
+        key = (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None
+    if key in _PROBES:
+        return dict(_PROBES[key])
     text = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True,
                           encoding="utf-8", errors="replace", creationflags=NO_WINDOW).stderr
     dur = re.search(r"Duration: (\d+:\d+:\d+\.\d+)", text)
@@ -169,7 +200,9 @@ def probe(ffmpeg, path):
         if re.search(r"(rotation of|rotate\s*:)\s*-?(90|270)\b", text):  # video quay dọc
             w, h = h, w
         info.update(video=video[1], w=w, h=h)
-    return info
+    if key and (info["video"] or info["audio"]):
+        _PROBES[key] = info
+    return dict(info)
 
 
 def describe(info, size):
@@ -222,8 +255,25 @@ def convert_cmd(ffmpeg, src, out, fmt, size, start, length, q):
     return cmd + [str(out)]
 
 
-def merge_cmd(ffmpeg, files, infos, out, size, q):
-    """Ghép có nén lại: đưa mọi video về cùng khung hình, video lệch tỉ lệ được thêm viền đen."""
+def fit_filter(src, w, h, fit, tag):
+    """Đưa một hình về đúng w×h theo cách lấp khung đã chọn.
+    Chuỗi trả về đi từ nhãn `src` (vd '[0:v:0]') tới nhãn `[tag]`."""
+    cover = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
+    inside = f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2"
+    if fit == FIT_MODES[0]:  # phủ kín: phóng to vừa đủ rồi cắt phần thừa ở mép
+        return f"{src}{cover},setsar=1[{tag}]"
+    if fit == FIT_MODES[1]:  # nền mờ: hình gốc nguyên vẹn nằm giữa, nền là chính nó phóng to và làm mờ
+        radius = max(4, min(w, h) // 30)
+        return (f"{src}split[{tag}a][{tag}b];[{tag}a]{cover},boxblur={radius}:2[{tag}c];"
+                f"[{tag}b]{inside}[{tag}d];"
+                f"[{tag}c][{tag}d]overlay=(W-w)/2:(H-h)/2,setsar=1[{tag}]")
+    if fit == FIT_MODES[2]:  # kéo giãn: lấp đầy ô, chấp nhận hình hơi méo
+        return f"{src}scale={w}:{h},setsar=1[{tag}]"
+    return f"{src}{inside},pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1[{tag}]"  # viền đen
+
+
+def merge_cmd(ffmpeg, files, infos, out, size, q, fit=FIT_MODES[3]):
+    """Ghép nối tiếp có nén lại: đưa mọi video về cùng khung hình theo cách lấp khung đã chọn."""
     w, h = infos[0]["w"], infos[0]["h"]
     if size != SIZES[0]:
         target = int(size[:-1])
@@ -233,9 +283,8 @@ def merge_cmd(ffmpeg, files, infos, out, size, q):
     cmd, parts, labels = base_cmd(ffmpeg), [], ""
     for i, (src, info) in enumerate(zip(files, infos)):
         cmd += ["-i", str(src)]
-        parts.append(f"[{i}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease,"
-                     f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={infos[0]['fps']},"
-                     f"format=yuv420p[v{i}]")
+        parts.append(fit_filter(f"[{i}:v:0]", w, h, fit, f"f{i}"))
+        parts.append(f"[f{i}]fps={infos[0]['fps']},format=yuv420p[v{i}]")
         source = (f"[{i}:a:0]aresample=48000,aformat=channel_layouts=stereo,apad"
                   if info["audio"] else "anullsrc=r=48000:cl=stereo")
         parts.append(f"{source},atrim=duration={info['dur']}[a{i}]")
@@ -304,6 +353,171 @@ def compress_cmd(ffmpeg, src, out, info, mb):
         "-i", str(src), "-vf", scale, "-c:v", "libx264", "-pix_fmt", "yuv420p",
         "-b:v", f"{video}k", "-maxrate", f"{video}k", "-bufsize", f"{video * 2}k",
         "-c:a", "aac", "-b:a", "96k", str(out)]
+
+
+def shrink_cmd(ffmpeg, src, out, info, mode, speed, sens, q):
+    """Rút ngắn video camera: tăng tốc, hoặc bỏ các khung hình gần như không đổi."""
+    even = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+    if mode == SHRINK[0]:
+        try:
+            fps = min(30.0, float(info["fps"]) * speed)
+        except ValueError:
+            fps = 30.0
+        vf = f"setpts=PTS/{speed},fps={fps:g},{even}"
+    else:
+        hi, lo = SENS[sens]
+        vf = f"mpdecimate=hi={hi}:lo={lo}:frac=0.33,setpts=N/FRAME_RATE/TB,{even}"
+    return base_cmd(ffmpeg) + ["-i", str(src), "-an", "-vf", vf, *h264(q), str(out)]
+
+
+AUDIO_EXT = {".mp3", ".m4a", ".wav", ".ogg", ".opus", ".flac", ".aac", ".wma"}
+MEDIA_EXT = AUDIO_EXT | {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v", ".ts", ".mts", ".flv",
+                         ".wmv", ".mpg", ".mpeg", ".dav", ".h264", ".3gp"}
+MERGE_MODES = ["Nối tiếp nhau", "Nhiều camera trên 1 màn hình"]
+GRID = ["Lưới đều", "1 hình lớn + các hình nhỏ"]
+FIX = ["Sửa file lỗi", "Khử nhiễu hình & tiếng"]
+REPAIR = ["Nhanh (đóng gói lại)", "Kỹ (nén lại, chậm hơn)"]
+VDEN = {"Không": None, "Nhẹ": "hqdn3d=2:1.5:3:3", "Vừa": "hqdn3d=4:3:6:4.5",
+        "Mạnh": "hqdn3d=8:6:10:8"}
+ADEN = {"Không": None, "Nhẹ": "afftdn=nr=8:nf=-35", "Vừa": "afftdn=nr=15:nf=-30",
+        "Mạnh": "afftdn=nr=25:nf=-25"}
+
+
+def natural_key(path):
+    """Xếp tên theo số: file2 đứng trước file10."""
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", path.name)]
+
+
+def shot_time(path):
+    """Giờ quay đọc từ tên file (20261215_073121 hoặc 15122026_073121); không có thì lấy giờ sửa file."""
+    m = re.search(r"(?<!\d)(\d{8})[_-]?(\d{6})(?!\d)", path.name)
+    if m:
+        for fmt in ("%Y%m%d", "%d%m%Y"):
+            try:
+                day = datetime.strptime(m[1] + m[2], fmt + "%H%M%S")
+            except ValueError:
+                continue
+            if 2000 <= day.year <= 2100:
+                return day.timestamp()
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def edges(total, parts):
+    """Các mốc chia đều `total` thành `parts` phần, mốc nào cũng chẵn và khít, không hở một điểm ảnh."""
+    return [round(total * i / parts / 2) * 2 for i in range(parts + 1)]
+
+
+def grid_plan(n, layout, size, shape, infos):
+    """Chọn khung ra và vị trí từng ô (x, y, rộng, cao) cho n camera.
+
+    Tự động: khung được dựng theo tỉ lệ thật của các camera nên ô gần như không phải cắt
+    hay thêm viền. Chọn Ngang/Dọc/Vuông thì khung cố định và số cột × hàng được chọn sao
+    cho ô vẫn giống tỉ lệ camera nhất. Ô luôn bằng nhau; hàng cuối thiếu camera thì các ô
+    của hàng đó giãn ra cho kín, không để lại khoảng đen."""
+    clamp = lambda v, lo, hi: min(max(v, lo), hi)
+    aspects = [clamp(i["w"] / i["h"], 0.4, 3.0) for i in infos]
+    typical = sorted(aspects)[len(aspects) // 2]
+    short = {"720p": 720, "480p": 480}.get(size, 1080)
+    long_ = short * 16 // 9 // 2 * 2  # cạnh dài, luôn chẵn
+    fixed = shape != SHAPES[0]
+    bw, bh = {SHAPES[2]: (short, long_), SHAPES[3]: (short, short)}.get(shape, (long_, short))
+
+    def canvas(aspect):  # khung tự động: vừa trong hộp bw×bh, đúng tỉ lệ `aspect`
+        if fixed:
+            return bw, bh
+        w, h = (bw, bw / aspect) if aspect >= bw / bh else (bh * aspect, bh)
+        return max(2, round(w / 2) * 2), max(2, round(h / 2) * 2)
+
+    if layout == GRID[1] and n >= 2:  # 1 hình lớn + (n-1) hình nhỏ bằng nhau
+        m, first = n - 1, aspects[0]
+        rest = sorted(aspects[1:])[m // 2]
+        w, h = canvas(first + rest / m)
+        if w >= h:  # hình lớn bên trái, các hình nhỏ xếp dọc bên phải
+            share = first / (first + rest / m)
+            big = round(w * (share if not fixed else clamp(share, 0.5, 0.78)) / 2) * 2
+            ys = edges(h, m)
+            return w, h, [(0, 0, big, h)] + [(big, ys[k], w - big, ys[k + 1] - ys[k])
+                                             for k in range(m)]
+        big = round(clamp(w / first, 0.4 * h, 0.7 * h) / 2) * 2  # khung dọc: hình lớn ở trên
+        xs = edges(w, m)
+        return w, h, [(0, 0, w, big)] + [(xs[k], big, xs[k + 1] - xs[k], h - big)
+                                         for k in range(m)]
+    target = bw / bh if fixed else 16 / 9
+    best = None
+    for cols in range(n, 0, -1):  # hoà điểm thì ưu tiên xếp ngang (nhiều cột hơn)
+        rows = -(-n // cols)
+        last = n - cols * (rows - 1)
+        score = abs(math.log(cols * typical / rows / target)) + 0.5 * math.log(cols / last)
+        if best is None or score < best[0] - 1e-6:
+            best = (score, cols, rows, last)
+    _, cols, rows, last = best
+    w, h = canvas(cols * typical / rows)
+    ys, cells = edges(h, rows), []
+    for r in range(rows):
+        k = cols if r < rows - 1 else last
+        xs = edges(w, k)
+        cells += [(xs[c], ys[r], xs[c + 1] - xs[c], ys[r + 1] - ys[r]) for c in range(k)]
+    return w, h, cells
+
+
+def grid_graph(files, infos, layout, size, shape, fit):
+    """Đồ thị filter xếp các camera lên một khung. Trả về (đồ thị, rộng, cao)."""
+    w, h, cells = grid_plan(len(files), layout, size, shape, infos)
+    try:
+        fps = min(30.0, float(infos[0]["fps"]))
+    except ValueError:
+        fps = 15.0
+    parts = []
+    for i, (x, y, cw, ch) in enumerate(cells):
+        parts.append(fit_filter(f"[{i}:v:0]", cw, ch, fit, f"c{i}"))
+        parts.append(f"[c{i}]fps={fps:g},format=yuv420p[v{i}]")
+    where = "|".join(f"{x}_{y}" for x, y, _, _ in cells)
+    parts.append("".join(f"[v{i}]" for i in range(len(files)))
+                 + f"xstack=inputs={len(files)}:layout={where}:fill=black[v]")
+    return ";".join(parts), w, h
+
+
+def grid_cmd(ffmpeg, files, infos, out, layout, size, shape, fit, audio, q):
+    """Xếp 2–5 camera lên một màn hình, mỗi ô được lấp kín theo cách đã chọn."""
+    graph, _, _ = grid_graph(files, infos, layout, size, shape, fit)
+    cmd = base_cmd(ffmpeg)
+    for f in files:
+        cmd += ["-i", str(f)]
+    cmd += ["-filter_complex", graph, "-map", "[v]"]
+    if audio and infos[0]["audio"]:
+        cmd += ["-map", "0:a:0"]
+    return cmd + [*h264(q), str(out)]
+
+
+def grid_still_cmd(ffmpeg, files, infos, layout, size, shape, fit, at, max_w, max_h):
+    """Lệnh dựng đúng một khung hình xem thử (PNG ra stdout). Trả về (lệnh, (rộng, cao))."""
+    graph, w, h = grid_graph(files, infos, layout, size, shape, fit)
+    graph += f";[v]scale={max_w}:{max_h}:force_original_aspect_ratio=decrease[p]"
+    cmd = [ffmpeg, "-hide_banner", "-v", "error"]
+    for f in files:
+        cmd += ["-ss", f"{at:.2f}", "-i", str(f)]
+    return cmd + ["-filter_complex", graph, "-map", "[p]", "-frames:v", "1",
+                  "-f", "image2pipe", "-vcodec", "png", "-"], (w, h)
+
+
+def repair_cmd(ffmpeg, src, out, mode, q):
+    """Cứu file lỗi: bỏ qua phần hỏng, dựng lại mốc thời gian và chỉ mục để tua được."""
+    cmd = base_cmd(ffmpeg) + ["-err_detect", "ignore_err", "-fflags", "+genpts+discardcorrupt",
+                              "-i", str(src), "-map", "0:v:0?", "-map", "0:a?"]
+    if mode == REPAIR[0]:
+        return cmd + ["-c", "copy", "-movflags", "+faststart", str(out)]
+    return cmd + ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", *h264(q), str(out)]
+
+
+def denoise_cmd(ffmpeg, src, out, info, vlevel, alevel, q):
+    vf = ",".join(x for x in (VDEN[vlevel], "scale=trunc(iw/2)*2:trunc(ih/2)*2") if x)
+    cmd = base_cmd(ffmpeg) + ["-i", str(src), "-vf", vf]
+    if ADEN[alevel] and info["audio"]:
+        cmd += ["-af", ADEN[alevel]]
+    return cmd + [*h264(q), str(out)]
 
 
 def parse_cut(tab):
@@ -421,26 +635,72 @@ def plan(cmd, encoders):
     return gpu + [("CPU", cmd)]
 
 
+class Pages(ttk.Frame):
+    """Thanh chọn chức năng bên trái, nội dung bên phải. Dùng như ttk.Notebook."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.side = ttk.Frame(self, style="Side.TFrame", padding=(8, 8))
+        self.side.pack(side="left", fill="y")
+        self.body = ttk.Frame(self)
+        self.body.pack(side="left", fill="both", expand=True, padx=(12, 0))
+        self.pages, self.current, self.shown = [], tk.IntVar(value=0), None
+
+    def heading(self, text):
+        ttk.Label(self.side, text=text, style="Group.TLabel").pack(anchor="w", padx=8, pady=(10, 2))
+
+    def add(self, widget, text=""):
+        self.pages.append(widget)
+        ttk.Radiobutton(self.side, text=text.strip(), style="Side.Toolbutton",
+                        variable=self.current, value=len(self.pages) - 1,
+                        command=self.show).pack(fill="x", pady=1)
+        if len(self.pages) == 1:
+            self.show()
+
+    def show(self):
+        if self.shown is not None:
+            self.shown.pack_forget()
+        self.shown = self.pages[self.current.get()]
+        self.shown.pack(in_=self.body, fill="both", expand=True)
+
+    def index(self, _which="current"):
+        return self.current.get()
+
+    def select(self, which):
+        self.current.set(which if isinstance(which, int) else self.pages.index(which))
+        self.show()
+
+
 class Tab(ttk.Frame):
     """Một tab: danh sách file (kèm thông tin, trạng thái) và các tuỳ chọn riêng."""
 
     def __init__(self, app, book, title, kind, hint):
-        super().__init__(book, padding=10)
+        super().__init__(book)
         book.add(self, text=title)
         self.app, self.kind, self.files = app, kind, []
         self.info, self.state = {}, {}  # theo đường dẫn file
-        ttk.Label(self, text=hint, wraplength=840, justify="left").pack(anchor="w")
+        self.hint = ttk.Label(self, text=hint, style="Hint.TLabel", justify="left", wraplength=600)
+        self.hint.pack(anchor="w")
+        self.bind("<Configure>", lambda e: self.hint.config(wraplength=max(260, e.width - 8)))
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=6)
-        buttons = [("Thêm file…", self.add), ("Bỏ file chọn", self.remove),
+        buttons = [("+ Thêm file…", self.add), ("Thêm thư mục…", self.add_folder),
+                   ("Bỏ file chọn", self.remove),
                    ("Xoá danh sách", self.clear),
-                   ("▲ Lên", lambda: self.move(-1)), ("▼ Xuống", lambda: self.move(1))]
+                   ("▲", lambda: self.move(-1)), ("▼", lambda: self.move(1))]
         for text, action in buttons:
-            ttk.Button(bar, text=text, command=action).pack(side="left", padx=(0, 6))
+            ttk.Button(bar, text=text, command=action, width=3 if len(text) == 1 else None).pack(
+                side="left", padx=(0, 6))
+        sort_btn = ttk.Menubutton(bar, text="Sắp xếp ▾")
+        menu = tk.Menu(sort_btn, tearoff=False)
+        menu.add_command(label="Theo tên (1, 2, 10…)", command=lambda: self.sort("name"))
+        menu.add_command(label="Theo giờ quay (đọc từ tên file)", command=lambda: self.sort("time"))
+        sort_btn["menu"] = menu
+        sort_btn.pack(side="left")
         box = ttk.Frame(self)
         box.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(box, columns=("name", "info", "state"),
-                                 show="headings", height=7)
+                                 show="headings", height=4 if self.winfo_screenheight() < 800 else 6)
         for col, text, width, stretch in (("name", "Tên file", 250, True),
                                           ("info", "Thông tin", 340, True),
                                           ("state", "Trạng thái", 130, False)):
@@ -450,18 +710,27 @@ class Tab(ttk.Frame):
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
-        if hasattr(self.tree, "drop_target_register") and TkinterDnD:
-            try:
-                self.tree.drop_target_register(DND_FILES)
-                self.tree.dnd_bind("<<Drop>>", self.drop)
-            except tk.TclError:
-                pass
-        self.options = ttk.Frame(self)
-        self.options.pack(fill="x", pady=(8, 0))
+        self.empty = tk.Label(  # dòng hướng dẫn khi danh sách còn trống
+            self.tree, bg="white", fg="#9ca3af", justify="center", cursor="hand2",
+            font=(UI_FONT, 11), text=("Kéo thả file vào đây\nhoặc bấm “+ Thêm file…”" if TkinterDnD
+                                       else "Bấm “+ Thêm file…” để chọn file"))
+        self.empty.bind("<Button-1>", lambda e: self.add())
+        for widget in (self.tree, self.empty):
+            if hasattr(widget, "drop_target_register") and TkinterDnD:
+                try:
+                    widget.drop_target_register(DND_FILES)
+                    widget.dnd_bind("<<Drop>>", self.drop)
+                except tk.TclError:
+                    pass
+        self.card = ttk.LabelFrame(self, text="Tuỳ chọn", padding=(10, 6))
+        self.card.pack(fill="x", pady=(10, 0))
+        self.options = ttk.Frame(self.card)
+        self.options.pack(fill="x")
+        self.refresh()
 
     def new_row(self):
         """Mở một hàng tuỳ chọn mới bên dưới; combo() và entry() sau đó đặt vào hàng này."""
-        self.options = ttk.Frame(self)
+        self.options = ttk.Frame(self.card)
         self.options.pack(fill="x", pady=(6, 0))
 
     def combo(self, label, values, width=None):
@@ -485,6 +754,13 @@ class Tab(ttk.Frame):
         return sorted(int(i) for i in self.tk.splitlist(self.tree.selection()))
 
     def refresh(self, select=None):
+        self._refresh(select)
+        if self.files:
+            self.empty.place_forget()
+        else:
+            self.empty.place(relx=0.5, rely=0.55, anchor="center")
+
+    def _refresh(self, select=None):
         keep = self.picked() if select is None else select
         self.tree.delete(*self.tree.get_children())
         for i, f in enumerate(self.files):
@@ -503,6 +779,16 @@ class Tab(ttk.Frame):
 
     def add(self):
         self.add_files(Path(f) for f in filedialog.askopenfilenames(title="Chọn file"))
+
+    def add_folder(self):
+        folder = filedialog.askdirectory(title="Chọn thư mục chứa video")
+        if folder:
+            found = [p for p in Path(folder).iterdir() if p.suffix.lower() in MEDIA_EXT]
+            self.add_files(sorted(found, key=natural_key))
+
+    def sort(self, how):
+        self.files.sort(key=natural_key if how == "name" else lambda p: (shot_time(p), natural_key(p)))
+        self.refresh(select=[])
 
     def drop(self, event):
         self.add_files(Path(f) for f in self.tk.splitlist(event.data))
@@ -685,20 +971,88 @@ class Preview(tk.Toplevel):
         super().destroy()
 
 
+class LayoutPreview(tk.Toplevel):
+    """Xem thử một khung hình của kết quả ghép nhiều camera trước khi xuất."""
+
+    W, H = 760, 460
+
+    def __init__(self, app, tab):
+        super().__init__(app.root)
+        self.app, self.tab, self.photo = app, tab, None
+        self.busy, self.dirty = False, False
+        self.title("Xem thử bố cục nhiều camera")
+        self.transient(app.root)
+        self.resizable(False, False)
+        body = ttk.Frame(self, padding=10)
+        body.pack()
+        self.canvas = tk.Canvas(body, width=self.W, height=self.H, bg="#111827",
+                                highlightthickness=0)
+        self.canvas.pack()
+        self.caption = tk.StringVar(value="Đang dựng…")
+        ttk.Label(body, textvariable=self.caption, wraplength=self.W).pack(anchor="w", pady=(8, 0))
+        row = ttk.Frame(body)
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Button(row, text="Làm mới theo tuỳ chọn hiện tại", command=self.render).pack(side="left")
+        ttk.Button(row, text="Đóng", command=self.destroy).pack(side="right")
+        self.render()
+
+    def render(self):
+        if self.busy:  # đang dựng, dựng lại sau khi xong
+            self.dirty = True
+            return
+        t = self.tab
+        job = (list(t.files), t.layout.get(), t.size.get(), t.shape.get(), t.fitm.get())
+        self.busy, self.dirty = True, False
+        self.caption.set("Đang dựng…")
+        threading.Thread(target=self.grab, args=job, daemon=True).start()
+
+    def grab(self, files, layout, size, shape, fit):
+        data, caption = b"", ""
+        try:
+            infos = [probe(self.app.ffmpeg, f) for f in files]
+            for f, info in zip(files, infos):
+                if not info["video"]:
+                    raise ValueError(f"Không đọc được video: {f.name}")
+            at = min(2.0, min(i["dur"] for i in infos) * 0.4)
+            cmd, (w, h) = grid_still_cmd(self.app.ffmpeg, files, infos, layout, size, shape,
+                                         fit, at, self.W, self.H)
+            data = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=60,
+                                  creationflags=NO_WINDOW).stdout
+            caption = f"Khung ra {w}x{h} · {len(files)} camera · hình lấy ở giây {at:.1f}"
+        except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+            caption = str(e) or "Không dựng được."
+        self.app.events.put(("layout", (self, base64.b64encode(data).decode("ascii"), caption)))
+
+    def show(self, data, caption):
+        """Chạy ở luồng chính khi đã dựng xong."""
+        self.busy = False
+        if not self.winfo_exists():
+            return
+        self.canvas.delete("all")
+        if data:
+            self.photo = tk.PhotoImage(data=data)
+            self.canvas.create_image(self.W // 2, self.H // 2, image=self.photo)
+            self.caption.set(caption)
+        else:
+            self.caption.set(caption or "Không dựng được khung hình này.")
+        if self.dirty:
+            self.render()
+
+
 class App:
     def __init__(self, root, ffmpeg):
         self.root, self.ffmpeg = root, ffmpeg
-        self.proc, self.cancelled, self.events = None, False, queue.Queue()
-        self.active, self.job = None, ""
+        self.cancelled, self.events = False, queue.Queue()
+        self.active, self.job, self.engine = None, "", "CPU"
+        self.procs, self.tmps, self.lock = set(), set(), threading.Lock()
+        self.pct, self.finished, self.njobs, self.began = {}, 0, 1, 0.0
         root.title(APP_NAME)
-        root.minsize(900, 780)
-        for name in ("TkDefaultFont", "TkTextFont"):
-            font.nametofont(name).configure(size=11)
-        style = ttk.Style()
-        style.configure("Go.TButton", font=("Segoe UI", 12, "bold"), padding=(18, 6))
-        style.configure("TNotebook.Tab", padding=(10, 5))
-        style.configure("Treeview", rowheight=26)
-        style.configure("Treeview.Heading", font=("Segoe UI", 10, "bold"))
+        k = max(1.0, root.winfo_fpixels("1i") / 96)  # hệ số phóng to của Windows
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        w, h = min(int(960 * k), sw - 40), min(int(690 * k), sh - 90)
+        root.geometry(f"{w}x{h}+{(sw - w) // 2}+{max(0, (sh - h) // 2 - 20)}")
+        root.minsize(min(int(800 * k), w), min(int(540 * k), h))
+        self.theme()
         self.icon = tk.PhotoImage(width=32, height=32)  # biểu tượng nút phát
         self.icon.put("#2563eb", to=(0, 0, 32, 32))
         for y in range(8, 25):
@@ -711,40 +1065,66 @@ class App:
         root.protocol("WM_DELETE_WINDOW", self.close)
         main = ttk.Frame(root, padding=10)
         main.pack(fill="both", expand=True)
+        bottom = ttk.Frame(main)  # đóng gói trước để nút Bắt đầu luôn hiện, kể cả màn nhỏ
+        bottom.pack(side="bottom", fill="x")
 
-        self.book = book = ttk.Notebook(main)
+        self.book = book = Pages(main)
         book.pack(fill="both", expand=True)
-        a = Tab(self, book, "  Âm thanh  ", "audio",
+        ttk.Label(book.side, text=f"{APP_NAME} v{VERSION}\n{AUTHOR}", style="Foot.TLabel",
+                  justify="left").pack(side="bottom", anchor="w", padx=8)
+        book.heading("CHUYỂN ĐỔI")
+        a = Tab(self, book, " Âm thanh ", "audio",
                 "Đổi định dạng âm thanh, hoặc tách tiếng từ video.")
         a.fmt = a.combo("Đổi sang", list(AUDIO))
-        v = Tab(self, book, "  Đổi video  ", "video", "Đổi định dạng và hạ độ phân giải video.")
+        v = Tab(self, book, " Đổi video ", "video", "Đổi định dạng và hạ độ phân giải video.")
         v.fmt = v.combo("Đổi sang", list(VIDEO))
         v.size = v.combo("Độ phân giải", SIZES)
         v.fast = tk.BooleanVar()
         ttk.Checkbutton(v.options, variable=v.fast, text="Đổi nhanh (không nén)").pack(side="left")
-        o = Tab(self, book, "  Dọc ↔ Ngang  ", "orient",
+        o = Tab(self, book, " Dọc/Ngang ", "orient",
                 "Đổi khung hình video dọc sang ngang (hoặc ngược lại, hoặc vuông) "
                 "để đăng TikTok, YouTube, Facebook…")
+        o.preset = o.combo("Mẫu", list(ORIENT_PRESETS))
         o.ratio = o.combo("Chuyển sang", list(RATIOS))
         o.fit = o.combo("Lấp khung", FITS)
         o.side = o.combo("Độ phân giải", ORIENT_SIZES)
-        g = Tab(self, book, "  Tạo GIF  ", "gif", "Cắt một đoạn video thành ảnh GIF.")
+        o.preset.box.bind("<<ComboboxSelected>>", lambda e: self.apply_preset(o))
+        g = Tab(self, book, " GIF ", "gif", "Cắt một đoạn video thành ảnh GIF.")
         g.start = g.entry("Bắt đầu (giây)", "0")
         g.length = g.entry("Độ dài (giây)", "5")
-        m = Tab(self, book, "  Ghép video  ", "merge",
-                "Video được ghép theo thứ tự từ trên xuống.")
+        book.heading("CHỈNH SỬA")
+        m = Tab(self, book, " Ghép video ", "merge",
+                "Nối tiếp: ghép theo thứ tự từ trên xuống. Nhiều camera: xếp 2–5 camera chạy cùng lúc "
+                "trên một màn hình, theo thứ tự trong danh sách. Khung ra ‘Tự động’ dựng theo tỉ lệ camera, "
+                "‘Lấp ô’ quyết định hình lệch kích thước được phủ kín, làm nền mờ, kéo giãn hay để viền đen. "
+                "Bấm ‘Xem thử bố cục’ để xem trước một khung hình.")
+        m.mode = m.combo("Kiểu", MERGE_MODES, width=27)
         m.size = m.combo("Độ phân giải", SIZES)
         m.fast = tk.BooleanVar()
-        ttk.Checkbutton(m.options, variable=m.fast,
-                        text="Ghép nhanh (các file phải cùng thông số)").pack(side="left")
-        c = Tab(self, book, "  Cắt / chia  ", "cut",
+        m.fast_box = ttk.Checkbutton(m.options, variable=m.fast, command=self.merge_mode,
+                                     text="Ghép nhanh (các file phải cùng thông số)")
+        m.fast_box.pack(side="left")
+        m.new_row()
+        m.layout = m.combo("Bố cục", GRID, width=26)
+        m.gaudio = tk.BooleanVar()
+        m.gaudio_box = ttk.Checkbutton(m.options, variable=m.gaudio, text="Lấy tiếng từ camera 1")
+        m.gaudio_box.pack(side="left")
+        m.new_row()
+        m.shape = m.combo("Khung ra", SHAPES, width=22)
+        m.fitm = m.combo("Lấp ô / khung", FIT_MODES, width=22)
+        m.view = ttk.Button(m.options, text="Xem thử bố cục…", command=self.preview_layout)
+        m.view.pack(side="left")
+        self.merge = m
+        m.mode.box.bind("<<ComboboxSelected>>", lambda e: self.merge_mode())
+        self.merge_mode()
+        c = Tab(self, book, " Cắt / chia ", "cut",
                 "Cắt một hay nhiều đoạn, hoặc chia video thành các phần. Thời gian nhập dạng "
                 "giây, phút:giây hoặc giờ:phút:giây. Nếu không tick 'Cắt chính xác' thì cắt "
                 "rất nhanh và không giảm chất lượng, nhưng điểm cắt có thể lệch vài giây.")
         c.mode = c.combo("Chế độ", CUT_MODES, width=28)
         ttk.Button(c.options, text="Xem trước & chọn điểm cắt…",
                    command=self.preview).pack(side="left", padx=(0, 16))
-        c.exact = tk.BooleanVar()
+        c.exact = tk.BooleanVar(value=True)
         ttk.Checkbutton(c.options, variable=c.exact,
                         text="Cắt chính xác (chậm hơn)").pack(side="left")
         c.new_row()
@@ -761,59 +1141,228 @@ class App:
         self.cut = c
         c.mode.box.bind("<<ComboboxSelected>>", lambda e: self.cut_mode())
         self.cut_mode()
-        z = Tab(self, book, "  Nén video  ", "zip",
+        r = Tab(self, book, "Rút gọn", "shrink",
+                "Rút ngắn video camera: tăng tốc (timelapse) hoặc bỏ các đoạn đứng yên. "
+                "Video ra không có tiếng.")
+        r.mode = r.combo("Kiểu", SHRINK, width=22)
+        r.speed = r.combo("Tốc độ", SPEEDS)
+        r.speed.set("8x")
+        r.sens = r.combo("Độ nhạy", list(SENS))
+        r.sens.set("Vừa")
+        self.shrink = r
+        r.mode.box.bind("<<ComboboxSelected>>", lambda e: self.shrink_mode())
+        self.shrink_mode()
+        f = Tab(self, book, " Sửa & lọc ", "fix",
+                "Sửa file lỗi: cứu file không tua được hoặc phát giật (không cứu được MP4 bị "
+                "ngắt điện làm mất phần cuối). Khử nhiễu: giảm hạt trong video tối, tiếng ù, tiếng rè.")
+        f.mode = f.combo("Kiểu", FIX, width=24)
+        f.repair = f.combo("Cách sửa", REPAIR)
+        f.new_row()
+        f.vden = f.combo("Khử nhiễu hình", list(VDEN))
+        f.vden.set("Vừa")
+        f.aden = f.combo("Khử ồn tiếng", list(ADEN))
+        f.aden.set("Vừa")
+        self.fix = f
+        f.mode.box.bind("<<ComboboxSelected>>", lambda e: self.fix_mode())
+        self.fix_mode()
+        book.heading("GỬI ĐI")
+        z = Tab(self, book, " Nén ", "zip",
                 "Giảm dung lượng để gửi Zalo, email. Kết quả xấp xỉ số MB đã nhập.")
+        z.preset = z.combo("Mẫu", list(ZIP_PRESETS))
         z.mb = z.entry("Dung lượng mong muốn (MB)", "25")
-        self.tabs = [a, v, o, g, m, c, z]
+        z.preset.box.bind("<<ComboboxSelected>>", lambda e: self.apply_preset(z))
+        self.tabs = [a, v, o, g, m, c, r, f, z]
 
         settings = load_settings()
-        out = ttk.Frame(main)
+        book.select(min(settings["tab"], len(self.tabs) - 1))
+        out = ttk.Frame(bottom)
         out.pack(fill="x", pady=(10, 0))
+        ttk.Label(out, text="Lưu vào (để trống: cùng thư mục file gốc)").pack(side="left")
         self.folder = tk.StringVar(value=settings["folder"])
-        ttk.Button(out, text="Thư mục lưu…", command=self.pick_folder).pack(side="left")
-        ttk.Entry(out, textvariable=self.folder).pack(side="left", fill="x", expand=True, padx=6)
-        ttk.Label(main, text="Để trống: lưu cùng chỗ với file gốc").pack(anchor="w")
-        line = ttk.Frame(main)
-        line.pack(fill="x", pady=(6, 0))
+        ttk.Entry(out, textvariable=self.folder).pack(side="left", fill="x", expand=True, padx=8)
+        ttk.Button(out, text="Chọn thư mục…", command=self.pick_folder).pack(side="left")
+        line = ttk.Frame(bottom)
+        line.pack(fill="x", pady=(8, 0))
         self.use_gpu, self.encoders = tk.BooleanVar(value=settings["gpu"]), []
+        self.gpu_note = tk.StringVar(value="Dùng GPU (đang dò card…)")
         self.gpu_box = ttk.Checkbutton(line, variable=self.use_gpu, command=self.save,
-                                       text="Dùng card đồ họa (GPU)", state="disabled")
+                                       textvariable=self.gpu_note, state="disabled")
         self.gpu_box.pack(side="left")
-        self.gpu_note = tk.StringVar(value="Đang dò card…")
-        ttk.Label(line, textvariable=self.gpu_note).pack(side="left", padx=10)
         threading.Thread(target=lambda: self.events.put(("gpu", detect_gpus(ffmpeg))),
                          daemon=True).start()
-        line2 = ttk.Frame(main)
-        line2.pack(fill="x", pady=(6, 0))
-        ttk.Label(line2, text="Chất lượng").pack(side="left")
+        ttk.Label(line, text="Chất lượng").pack(side="left", padx=(18, 6))
         self.quality = tk.StringVar(value=settings["quality"])
-        box = ttk.Combobox(line2, textvariable=self.quality, values=list(QUALITY),
-                           width=16, state="readonly")
-        box.pack(side="left", padx=(6, 4))
+        box = ttk.Combobox(line, textvariable=self.quality, values=list(QUALITY), width=15,
+                           state="readonly")
+        box.pack(side="left")
         box.bind("<<ComboboxSelected>>", lambda e: self.save())
-        ttk.Label(line2, text="(đổi video, ghép, cắt chính xác, dọc ↔ ngang, âm thanh)"
-                  ).pack(side="left", padx=(0, 16))
+        ttk.Label(line, text="Chạy cùng lúc").pack(side="left", padx=(18, 6))
+        self.parallel = tk.StringVar(value=str(settings["parallel"]))
+        pbox = ttk.Combobox(line, textvariable=self.parallel, values=["1", "2"], width=3,
+                            state="readonly")
+        pbox.pack(side="left")
+        pbox.bind("<<ComboboxSelected>>", lambda e: self.save())
+        ttk.Label(line, text="file").pack(side="left", padx=4)
         self.sound = tk.BooleanVar(value=settings["sound"])
-        ttk.Checkbutton(line2, variable=self.sound, command=self.save,
-                        text="Phát tiếng báo khi xong").pack(side="left")
-        self.progress = ttk.Progressbar(main, maximum=100)
-        self.progress.pack(fill="x", pady=8)
-        self.status = tk.StringVar(value="Sẵn sàng")
-        ttk.Label(main, textvariable=self.status, wraplength=800).pack(anchor="w")
-        row = ttk.Frame(main)
-        row.pack(anchor="e")
-        self.go = ttk.Button(row, text="▶  Bắt đầu", style="Go.TButton", command=self.start)
-        self.go.pack(side="left", padx=6)
-        ttk.Button(row, text="Huỷ", command=self.cancel).pack(side="left")
+        ttk.Checkbutton(line, variable=self.sound, command=self.save,
+                        text="Báo tiếng khi xong").pack(side="left", padx=(18, 0))
+        self.progress = ttk.Progressbar(bottom, maximum=100)
+        self.progress.pack(fill="x", pady=(12, 8))
+        row = ttk.Frame(bottom)
+        row.pack(fill="x")
+        more = ttk.Menubutton(row, text="Thêm ▾")
+        self.more = tk.Menu(more, tearoff=False)
+        self.more.add_command(label="", command=self.sendto)
+        self.more.add_command(label="Giới thiệu", command=self.about)
+        more["menu"] = self.more
+        more.pack(side="right")
+        self.sendto_text()
         self.opener = ttk.Button(row, text="Mở thư mục", command=self.open_folder,
                                  state="disabled")
-        self.opener.pack(side="left", padx=6)
-        ttk.Button(row, text="Giới thiệu", command=self.about).pack(side="left")
-        if not TkinterDnD:
-            ttk.Label(row, text="(chưa bật kéo thả)").pack(side="left")
-        ttk.Label(main, text=f"{APP_NAME} v{VERSION} · {AUTHOR}",
-                  foreground="#6b7280").pack(anchor="w", pady=(8, 0))
+        self.opener.pack(side="right", padx=6)
+        ttk.Button(row, text="Huỷ", command=self.cancel).pack(side="right")
+        self.go = ttk.Button(row, text="▶  Bắt đầu", style="Go.TButton", command=self.start)
+        self.go.pack(side="right", padx=(0, 8))
+        self.status = tk.StringVar(value="Sẵn sàng")
+        ttk.Label(row, textvariable=self.status, wraplength=500, justify="left").pack(
+            side="left", fill="x", expand=True)
         self.poll()
+
+    def theme(self):
+        """Giao diện phẳng, sáng, một màu nhấn xanh."""
+        root = self.root
+        for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont"):
+            font.nametofont(name).configure(family=UI_FONT, size=10)
+        style = ttk.Style()
+        style.theme_use("clam")
+        root.configure(background=BG)
+        style.configure(".", background=BG, foreground=TEXT, bordercolor=LINE, troughcolor=LINE)
+        for name in ("TFrame", "TLabel", "TCheckbutton", "TRadiobutton", "TLabelframe"):
+            style.configure(name, background=BG)
+        style.configure("TLabelframe", bordercolor=LINE)
+        style.configure("TLabelframe.Label", background=BG, foreground=MUTED,
+                        font=(UI_FONT, 9, "bold"))
+        style.configure("Hint.TLabel", foreground=MUTED)
+        style.configure("Side.TFrame", background="white")
+        style.configure("Group.TLabel", background="white", foreground=MUTED,
+                        font=(UI_FONT, 8, "bold"))
+        style.configure("Foot.TLabel", background="white", foreground=MUTED, font=(UI_FONT, 8))
+        style.configure("Side.Toolbutton", background="white", foreground=TEXT, anchor="w",
+                        padding=(12, 7), borderwidth=0, relief="flat", font=(UI_FONT, 10))
+        style.map("Side.Toolbutton", background=[("selected", "#e8f0fe"), ("active", "#f3f4f6")],
+                  foreground=[("selected", ACCENT)])
+        for name in ("TButton", "TMenubutton"):
+            style.configure(name, background="#e5e7eb", foreground=TEXT, padding=(10, 4),
+                            relief="flat", borderwidth=1, bordercolor=LINE, arrowcolor=MUTED)
+            style.map(name, background=[("active", "#d1d5db"), ("disabled", BG)],
+                      foreground=[("disabled", "#9ca3af")])
+        style.configure("Go.TButton", background=ACCENT, foreground="white", bordercolor=ACCENT,
+                        font=(UI_FONT, 11, "bold"), padding=(26, 8))
+        style.map("Go.TButton", background=[("disabled", "#93c5fd"), ("active", "#1d4ed8")],
+                  foreground=[("disabled", "white")], bordercolor=[("disabled", "#93c5fd")])
+        style.configure("TCombobox", padding=3, fieldbackground="white", arrowcolor=MUTED)
+        style.map("TCombobox", fieldbackground=[("disabled", BG)],
+                  foreground=[("disabled", "#9ca3af")])
+        style.configure("TEntry", padding=4, fieldbackground="white")
+        style.configure("Treeview", background="white", fieldbackground="white",
+                        rowheight=int(26 * max(1.0, root.winfo_fpixels("1i") / 96)))
+        style.map("Treeview", background=[("selected", "#dbeafe")],
+                  foreground=[("selected", TEXT)])
+        style.configure("Treeview.Heading", background="#eef0f3", foreground=MUTED, relief="flat",
+                        font=(UI_FONT, 9, "bold"), padding=(6, 4))
+        style.configure("Horizontal.TProgressbar", background=ACCENT, troughcolor="#e5e7eb",
+                        bordercolor=BG, lightcolor=ACCENT, darkcolor=ACCENT, thickness=8)
+
+    def apply_preset(self, tab):
+        value = (ORIENT_PRESETS if tab.kind == "orient" else ZIP_PRESETS)[tab.preset.get()]
+        if value is None:
+            return
+        if tab.kind == "orient":
+            tab.ratio.set(value[0])
+            tab.fit.set(value[1])
+            tab.side.set(value[2])
+        else:
+            tab.mb.set(str(value))
+
+    def shrink_mode(self):
+        """Tăng tốc dùng ô Tốc độ; bỏ đoạn tĩnh dùng ô Độ nhạy."""
+        r, fast = self.shrink, self.shrink.mode.get() == SHRINK[0]
+        r.speed.box.config(state="readonly" if fast else "disabled")
+        r.sens.box.config(state="disabled" if fast else "readonly")
+
+    def merge_mode(self):
+        m, grid = self.merge, self.merge.mode.get() == MERGE_MODES[1]
+        if getattr(m, "was_grid", None) != grid:  # đổi kiểu ghép thì đặt lại cách lấp khung cho hợp
+            m.fitm.set(FIT_MODES[0] if grid else FIT_MODES[3])
+            m.was_grid = grid
+        m.layout.box.config(state="readonly" if grid else "disabled")
+        m.shape.box.config(state="readonly" if grid else "disabled")
+        m.gaudio_box.config(state="normal" if grid else "disabled")
+        m.fast_box.config(state="disabled" if grid else "normal")
+        m.fitm.box.config(state="disabled" if not grid and m.fast.get() else "readonly")
+        m.view.config(state="normal" if grid else "disabled")
+
+    def preview_layout(self):
+        m = self.merge
+        if not 2 <= len(m.files) <= 5:
+            messagebox.showinfo("Xem thử bố cục", "Thêm từ 2 đến 5 video (mỗi camera một file) rồi xem thử.")
+            return
+        LayoutPreview(self, m)
+
+    def fix_mode(self):
+        f, repair = self.fix, self.fix.mode.get() == FIX[0]
+        f.repair.box.config(state="readonly" if repair else "disabled")
+        for var in (f.vden, f.aden):
+            var.box.config(state="disabled" if repair else "readonly")
+
+    def open_paths(self, paths):
+        """File được gửi từ Explorer: đưa vào tab phù hợp."""
+        if not paths:
+            return
+        last = self.book.index("current")
+        audio = all(p.suffix.lower() in AUDIO_EXT for p in paths)
+        tab = self.tabs[0] if audio else self.tabs[last or 1]
+        self.book.select(tab)
+        tab.add_files(paths)
+
+    def sendto_text(self):
+        self.more.entryconfig(0, label="Gỡ khỏi menu Gửi tới" if SENDTO.exists()
+                              else "Thêm vào menu Gửi tới")
+
+    def sendto(self):
+        """Thêm/gỡ lối tắt trong thư mục SendTo của Windows."""
+        if os.name != "nt":
+            messagebox.showinfo("Gửi tới", "Tính năng này chỉ có trên Windows.")
+            return
+        try:
+            if SENDTO.exists():
+                SENDTO.unlink()
+                text = "Đã gỡ khỏi menu Gửi tới."
+            else:
+                exe = Path(sys.executable)
+                if getattr(sys, "frozen", False):
+                    target, args = exe, ""
+                else:
+                    pyw = exe.with_name("pythonw.exe")
+                    target, args = (pyw if pyw.exists() else exe), f'"{Path(__file__).resolve()}"'
+                q = lambda t: str(t).replace("'", "''")
+                script = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut('%s'); "
+                          "$s.TargetPath = '%s'; $s.Arguments = '%s'; $s.WorkingDirectory = '%s'; "
+                          "$s.IconLocation = '%s'; $s.Save()"
+                          % (q(SENDTO), q(target), q(args), q(target.parent), q(target)))
+                code = base64.b64encode(script.encode("utf-16-le")).decode()
+                subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                                code], check=True, capture_output=True, timeout=30,
+                               creationflags=NO_WINDOW)
+                if not SENDTO.exists():
+                    raise OSError("không tạo được lối tắt")
+                text = ("Đã thêm. Trong Explorer: bấm chuột phải vào file video → Gửi tới → "
+                        f"{APP_NAME} (Windows 11: Hiện các tuỳ chọn khác → Gửi tới).")
+        except (OSError, subprocess.SubprocessError) as e:
+            messagebox.showerror("Gửi tới", f"Không thực hiện được: {e}")
+            return
+        self.sendto_text()
+        messagebox.showinfo("Gửi tới", text)
 
     def about(self):
         messagebox.showinfo(f"Giới thiệu {APP_NAME}",
@@ -824,7 +1373,8 @@ class App:
         # máy không có GPU thì không ghi đè lựa chọn đã lưu
         wanted = self.use_gpu.get() if self.encoders else load_settings()["gpu"]
         save_settings({"folder": self.folder.get(), "gpu": wanted,
-                       "quality": self.quality.get(), "sound": self.sound.get()})
+                       "quality": self.quality.get(), "sound": self.sound.get(),
+                       "parallel": int(self.parallel.get()), "tab": self.book.index("current")})
 
     def pick_folder(self):
         chosen = filedialog.askdirectory()
@@ -858,19 +1408,26 @@ class App:
         Preview(self, c, src, info["dur"])
 
     def read_info(self, tab, paths):
-        """Đọc thông tin các file mới thêm ở luồng riêng cho khỏi đơ giao diện."""
+        """Đọc thông tin các file mới thêm ở luồng riêng (4 file cùng lúc) cho khỏi đơ giao diện."""
+        def one(p):
+            try:
+                text = describe(probe(self.ffmpeg, p), p.stat().st_size)
+            except OSError:
+                text = "Không đọc được file"
+            self.events.put(("info", (tab, p, text)))
+
         def run():
-            for p in paths:
-                try:
-                    text = describe(probe(self.ffmpeg, p), p.stat().st_size)
-                except OSError:
-                    text = "Không đọc được file"
-                self.events.put(("info", (tab, p, text)))
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(one, paths))
         threading.Thread(target=run, daemon=True).start()
 
     def start(self):
         tab = self.tabs[self.book.index("current")]
         need = 2 if tab.kind == "merge" else 1
+        grid = tab.kind == "merge" and tab.mode.get() == MERGE_MODES[1]
+        if grid and len(tab.files) > 5:
+            messagebox.showinfo("Quá nhiều camera", "Chế độ nhiều camera xếp tối đa 5 camera.")
+            return
         if len(tab.files) < need:
             messagebox.showinfo("Thiếu file", f"Cần thêm ít nhất {need} file.")
             return
@@ -881,7 +1438,8 @@ class App:
         if tab.kind in ("video", "merge"):
             opt["size"] = tab.size.get()
         if tab.kind == "merge":
-            opt["fast"] = tab.fast.get()
+            opt.update(fast=tab.fast.get(), grid=grid, layout=tab.layout.get(),
+                       gaudio=tab.gaudio.get(), shape=tab.shape.get(), fit=tab.fitm.get())
         if tab.kind == "video":
             opt["fast"] = tab.fast.get()
         if tab.kind == "orient":
@@ -892,6 +1450,14 @@ class App:
                 opt.update(parse_cut(tab))
             except ValueError as e:
                 messagebox.showerror("Sai thông tin cắt", str(e))
+                return
+        if tab.kind == "shrink":
+            opt.update(mode=tab.mode.get(), speed=int(tab.speed.get()[:-1]), sens=tab.sens.get())
+        if tab.kind == "fix":
+            opt.update(mode=tab.mode.get(), repair=tab.repair.get(), vden=tab.vden.get(),
+                       aden=tab.aden.get())
+            if opt["mode"] == FIX[1] and VDEN[opt["vden"]] is None and ADEN[opt["aden"]] is None:
+                messagebox.showerror("Chưa chọn", "Hãy chọn mức khử nhiễu hình hoặc tiếng.")
                 return
         if tab.kind == "zip":
             try:
@@ -912,6 +1478,7 @@ class App:
                 return
         self.save()
         opt["encoders"] = list(self.encoders) if self.use_gpu.get() else []
+        opt["parallel"] = int(self.parallel.get())
         self.cancelled = False
         self.active = tab
         for f in tab.files:
@@ -923,54 +1490,75 @@ class App:
         self.events.put(("file", (self.active, list(paths), text)))
 
     def work(self, files, opt):
-        done, errors, used = 0, [], set()
         groups = [files] if opt["kind"] == "merge" else [[f] for f in files]
+        self.events.put(("begin", len(groups)))
         with tempfile.TemporaryDirectory() as tmp:
-            for i, group in enumerate(groups, 1):
-                if self.cancelled:
-                    break
-                src = group[0]
-                label = f"Đang xử lý {i}/{len(groups)}"
-                self.events.put(("status", label))
-                self.events.put(("progress", 0))
-                self.mark(group, "Đang xử lý…")
-                problem = None
-                try:
-                    steps = self.prepare(group, opt, tmp)
-                    for n, (cmd, out, total) in enumerate(steps, 1):
-                        part = f" · phần {n}/{len(steps)}" if len(steps) > 1 else ""
-                        self.mark(group, f"Đang xử lý{part}")
-                        ok, name, detail = self.encode(label + part, cmd, out, total,
-                                                       opt["encoders"])
-                        if not ok:
-                            out.unlink(missing_ok=True)
-                            problem = detail or "FFmpeg báo lỗi không rõ nguyên nhân."
-                            break
-                        used.add(name)
-                        self.last_folder = out.parent
-                except (OSError, ValueError) as e:
-                    problem = str(e)
-                if self.cancelled:
-                    self.mark(group, "Đã huỷ")
-                elif problem is None:
-                    done += 1
-                    self.mark(group, "Xong ✓")
-                else:
-                    errors.append(f"{src.name}: {problem}")
-                    self.mark(group, "Lỗi ✗")
+            with ThreadPoolExecutor(max_workers=max(1, min(opt["parallel"], len(groups)))) as pool:
+                results = list(pool.map(lambda a: self.job_run(a[0], a[1], opt, tmp),
+                                        enumerate(groups)))
+        done = sum(1 for r in results if r[0] == "ok")
+        errors = [r[1] for r in results if r[0] == "err"]
+        used = set().union(*(r[2] for r in results))
         self.events.put(("done", (done, len(groups), errors, used)))
 
-    def encode(self, label, cmd, out, total, encoders):
-        """Thử lần lượt từng cách nén (card đồ họa trước, CPU cuối) cho tới khi được."""
+    def job_run(self, jid, group, opt, tmp):
+        """Xử lý một việc (một file, hoặc cả nhóm khi ghép). Có thể chạy song song."""
+        used, problem, out, src = set(), None, None, group[0]
+        if self.cancelled:
+            return "skip", "", used
+        self.mark(group, "Đang xử lý…")
+        try:
+            steps = self.prepare(group, opt, tmp)
+            for n, (cmd, out, total) in enumerate(steps, 1):
+                part = f" · phần {n}/{len(steps)}" if len(steps) > 1 else ""
+                self.mark(group, f"Đang xử lý{part}")
+                ok, name, detail = self.encode(cmd, out, total, opt["encoders"], jid)
+                if not ok:
+                    out.unlink(missing_ok=True)
+                    problem = detail or "FFmpeg báo lỗi không rõ nguyên nhân."
+                    break
+                used.add(name)
+                self.last_folder = out.parent
+        except (OSError, ValueError) as e:
+            problem = str(e)
+        self.events.put(("jobend", jid))
+        if self.cancelled:
+            self.mark(group, "Đã huỷ")
+            return "cancel", "", used
+        if problem is None:
+            note = ""
+            if opt["kind"] == "shrink":  # cho biết video còn lại bao lâu
+                note = f" · còn {fmt_time(round(probe(self.ffmpeg, out)['dur']))}"
+            self.mark(group, "Xong ✓" + note)
+            return "ok", "", used
+        self.mark(group, "Lỗi ✗")
+        return "err", f"{src.name}: {problem}", used
+
+    def encode(self, cmd, out, total, encoders, jid):
+        """Ghi ra file tạm .part, chỉ đổi tên khi xong hẳn. Thử card đồ họa trước, CPU cuối."""
         name, code, detail = "CPU", 1, ""
-        for name, attempt in plan(cmd, encoders):
-            self.events.put(("status", f"{label} ({name})"))
-            self.events.put(("progress", 0))
-            code, detail = self.run(attempt, total)
-            if code == 0 or self.cancelled:
-                break
-            out.unlink(missing_ok=True)  # thử cách tiếp theo
-        return code == 0 and not self.cancelled, name, detail
+        part = out.with_name(f"{out.stem}.part{out.suffix}")
+        part.unlink(missing_ok=True)
+        cmd = cmd[:-1] + [str(part)]
+        with self.lock:
+            self.tmps.add(part)
+        try:
+            for name, attempt in plan(cmd, encoders):
+                self.events.put(("engine", name))
+                self.events.put(("progress", (jid, 0)))
+                code, detail = self.run(attempt, total, jid)
+                if code == 0 or self.cancelled:
+                    break
+                part.unlink(missing_ok=True)  # thử cách tiếp theo
+            ok = code == 0 and not self.cancelled
+            if ok:
+                os.replace(part, out)
+            else:
+                part.unlink(missing_ok=True)
+        finally:
+            with self.lock:
+                self.tmps.discard(part)
+        return ok, name, detail
 
     def prepare(self, group, opt, tmp):
         """Trả về danh sách (lệnh, file ra, độ dài để tính tiến độ) cho một việc."""
@@ -989,6 +1577,14 @@ class App:
                        else copy_cmd(self.ffmpeg, src, out, start, length))
                 steps.append((cmd, out, length))
             return steps
+        if kind == "shrink":
+            if not infos[0]["video"] or not infos[0]["dur"]:
+                raise ValueError("Không đọc được video.")
+            fast = opt["mode"] == SHRINK[0]
+            out = output_path(folder, src.stem + (f"_x{opt['speed']}" if fast else "_chuyendong"), "mp4")
+            cmd = shrink_cmd(self.ffmpeg, src, out, infos[0], opt["mode"], opt["speed"],
+                             opt["sens"], q)
+            return [(cmd, out, infos[0]["dur"] / opt["speed"] if fast else 0)]
         if kind == "zip":
             if not infos[0]["video"] or not infos[0]["dur"]:
                 raise ValueError("Không đọc được video.")
@@ -1002,6 +1598,23 @@ class App:
                 raise ValueError("Không đọc được video.")
             out = output_path(folder, src.stem + RATIOS[opt["ratio"]][2], "mp4")
             cmd = orient_cmd(self.ffmpeg, src, out, opt["ratio"], opt["fit"], opt["side"], q)
+            return [(cmd, out, infos[0]["dur"])]
+        if kind == "merge" and opt["grid"]:
+            for f, info in zip(group, infos):
+                if not info["video"]:
+                    raise ValueError(f"Không đọc được video: {f.name}")
+            out = output_path(folder, src.stem + "_nhieucam", "mp4")
+            cmd = grid_cmd(self.ffmpeg, group, infos, out, opt["layout"], opt["size"],
+                           opt["shape"], opt["fit"], opt["gaudio"], q)
+            return [(cmd, out, max(info["dur"] for info in infos))]
+        if kind == "fix":
+            if opt["mode"] == FIX[0]:
+                out = output_path(folder, src.stem + "_sua", "mp4")
+                return [(repair_cmd(self.ffmpeg, src, out, opt["repair"], q), out, infos[0]["dur"])]
+            if not infos[0]["video"]:
+                raise ValueError("Không đọc được video.")
+            out = output_path(folder, src.stem + "_khunhieu", "mp4")
+            cmd = denoise_cmd(self.ffmpeg, src, out, infos[0], opt["vden"], opt["aden"], q)
             return [(cmd, out, infos[0]["dur"])]
         if kind == "video" and opt["fast"]:
             out = output_path(folder, src.stem, opt["fmt"])
@@ -1025,22 +1638,29 @@ class App:
             cmd = fast_merge_cmd(self.ffmpeg, group, Path(tmp) / "list.txt", out)
             return [(cmd, out, total)]
         out = output_path(folder, src.stem + "_ghep", "mp4")
-        return [(merge_cmd(self.ffmpeg, group, infos, out, opt["size"], q), out, total)]
+        return [(merge_cmd(self.ffmpeg, group, infos, out, opt["size"], q, opt["fit"]), out, total)]
 
-    def run(self, cmd, total):
+    def run(self, cmd, total, jid):
+        if self.cancelled:  # đã bấm Huỷ trước khi kịp chạy
+            return 1, ""
         with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as log:
-            self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True,
-                                         stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
-            began = time.monotonic()
-            for line in self.proc.stdout:
-                key, _, value = line.strip().partition("=")
-                if key == "out_time_us" and value.isdigit() and total:
-                    percent = min(int(value) / 1e4 / total, 100)
-                    self.events.put(("progress", percent))
-                    if percent >= 1:
-                        left = (time.monotonic() - began) * (100 - percent) / percent
-                        self.events.put(("eta", eta_text(percent, left)))
-            code = self.proc.wait()
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True,
+                                    stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+            with self.lock:
+                self.procs.add(proc)
+            try:
+                if self.cancelled:
+                    proc.kill()
+                for line in proc.stdout:
+                    key, _, value = line.strip().partition("=")
+                    if key == "out_time_us" and not total:
+                        self.events.put(("eta", "đang xử lý (chưa ước tính được thời gian)"))
+                    if key == "out_time_us" and value.isdigit() and total:
+                        self.events.put(("progress", (jid, min(int(value) / 1e4 / total, 100))))
+                code = proc.wait()
+            finally:
+                with self.lock:
+                    self.procs.discard(proc)
             log.seek(0)
             return code, log.read().strip()[-300:]
 
@@ -1067,16 +1687,30 @@ class App:
             elif kind == "gpu":
                 self.encoders = data
                 names = ", ".join(GPUS[e][0] for e in data)
-                self.gpu_note.set(f"Dùng được: {names}" if data
-                                  else "Máy này không dùng được GPU, app chạy bằng CPU")
+                self.gpu_note.set(f"Dùng GPU ({names})" if data
+                                  else "Không có GPU phù hợp, dùng CPU")
                 if data:
                     self.gpu_box.config(state="normal")
                 else:
                     self.use_gpu.set(False)
+            elif kind == "begin":
+                self.njobs, self.finished, self.pct, self.began = data, 0, {}, time.monotonic()
+            elif kind == "engine":
+                self.engine = data
+            elif kind == "jobend":
+                self.finished += 1
+                self.pct.pop(data, None)
             elif kind == "eta":
-                self.status.set(f"{self.job} · {data}")
+                self.status.set(f"Xong {self.finished}/{self.njobs} · {data}")
             elif kind == "progress":
-                self.progress["value"] = data
+                jid, percent = data
+                self.pct[jid] = percent
+                overall = (self.finished + sum(self.pct.values()) / 100) / self.njobs * 100
+                self.progress["value"] = overall
+                if overall >= 1:
+                    left = (time.monotonic() - self.began) * (100 - overall) / overall
+                    self.status.set(f"Xong {self.finished}/{self.njobs} · "
+                                    f"{eta_text(overall, left)} ({self.engine})")
             elif kind == "info":
                 tab, path, text = data
                 tab.set_cell(path, "info", text)
@@ -1087,6 +1721,9 @@ class App:
             elif kind == "frame":
                 window, image = data
                 window.show(image)
+            elif kind == "layout":
+                window, image, caption = data
+                window.show(image, caption)
             else:  # done
                 done, total, errors, used = data
                 self.go.config(state="normal")
@@ -1107,16 +1744,35 @@ class App:
 
     def cancel(self):
         self.cancelled = True
-        if self.proc and self.proc.poll() is None:
-            self.proc.kill()
+        with self.lock:
+            for proc in list(self.procs):
+                if proc.poll() is None:
+                    proc.kill()
 
     def close(self):
         self.save()
         self.cancel()
+        with self.lock:
+            procs = list(self.procs)
+        for proc in procs:  # chờ FFmpeg dừng hẳn rồi xoá file tạm, tránh để lại file dở
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
+        with self.lock:
+            parts = list(self.tmps)
+        for part in parts:
+            part.unlink(missing_ok=True)
         self.root.destroy()
 
 
 if __name__ == "__main__":
+    if os.name == "nt":  # chữ không bị mờ khi Windows phóng to 125–150%
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except (AttributeError, OSError):
+            pass
     try:
         root = TkinterDnD.Tk() if TkinterDnD else tk.Tk()
     except (RuntimeError, tk.TclError):
@@ -1127,5 +1783,6 @@ if __name__ == "__main__":
         root.withdraw()
         messagebox.showerror("Thiếu FFmpeg", "Hãy đặt ffmpeg.exe cùng thư mục với app.")
         sys.exit(1)
-    App(root, ffmpeg)
+    app = App(root, ffmpeg)
+    app.open_paths([Path(a) for a in sys.argv[1:] if Path(a).is_file()])
     root.mainloop()
