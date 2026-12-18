@@ -1,8 +1,21 @@
-# Lò Video v1.4
+# Lò Video v1.5
 
 **Lò Video** là ứng dụng giao diện đồ họa (Tkinter) viết bằng Python, sử dụng **FFmpeg** để chuyển đổi, cắt/chia, ghép, đổi khung hình và nén âm thanh/video **hoàn toàn offline trên máy tính**. Ứng dụng hỗ trợ tăng tốc phần cứng (GPU) với cơ chế tự động rơi về CPU khi cần, hiển thị tiến độ và thời gian còn lại (ETA), tự động đặt tên file đầu ra để không ghi đè file cũ và lưu cấu hình người dùng tại `~/.lo_video.json`.
 
 ---
+
+## Có gì mới trong v1.5
+
+* **Ghép nhiều camera nâng cấp:**
+  * **Ghi tên ô** (*CAM 1, CAM 2…* hoặc tên file) và **Hiện giờ quay** trên từng ô, đồng hồ chạy theo video.
+  * **Căn theo giờ quay:** dùng giờ trong tên file (`20261215_073121`) để các camera bắt đầu đúng thời điểm thật; camera bật muộn giữ khung đầu cho tới khi tới giờ, tất cả dùng chung một đồng hồ.
+  * **Tiếng:** chọn tiếng của Camera 1–5 hoặc **Trộn tất cả camera**.
+  * **Chuẩn hoá âm lượng** cho kết quả ghép.
+* **Tab mới Chữ & logo:** chèn **giờ quay** (đọc từ tên file, chạy theo video), **chữ tuỳ ý** (có dấu tiếng Việt) và **logo** (chọn vị trí, cỡ, độ đậm).
+* **Tab mới Che vùng:** khoanh bằng chuột các vùng cần che (biển số, khuôn mặt…) trên một khung hình rồi **Làm mờ**, **Mosaic** hoặc **Phủ đen** suốt cả video. Hợp với camera đặt cố định.
+* **Sửa & lọc có thêm 2 kiểu:** **Làm sáng video tối** (Nhẹ/Vừa/Mạnh, kèm giảm hạt ở mức Vừa và Mạnh) và **Chống rung hình** (Nhẹ/Vừa/Mạnh).
+* **Chuẩn hoá âm lượng** (về khoảng −16 LUFS) có ở tab **Âm thanh**, **Đổi video** và **Ghép video** (ghép nối tiếp: mỗi clip được đưa về cùng mức nên không còn đoạn to đoạn nhỏ). Không dùng được cùng *Đổi nhanh / Ghép nhanh* vì hai chế độ đó không nén lại.
+* Chữ trên hình dùng phông **Segoe UI** của Windows. Muốn dùng phông khác, đặt file `font.ttf` cạnh app (hoặc thêm `--add-data "font.ttf;."` khi build).
 
 ## Có gì mới trong v1.4
 
@@ -123,7 +136,7 @@ Mỗi tab đều có thanh công cụ quản lý danh sách đầu vào:
 
 ---
 
-### Chi tiết 9 tab chức năng
+### Chi tiết các tab chức năng
 
 #### 1. Âm thanh (`audio`)
 
@@ -183,6 +196,7 @@ Mỗi tab đều có thanh công cụ quản lý danh sách đầu vào:
 * **Công dụng**: ghép nhiều video theo thứ tự từ trên xuống thành một file (cần ít nhất **2 file**).
 * **Tùy chọn**:
 * **Độ phân giải**: `Giữ nguyên`, `1080p`, `720p`, `480p`.
+* **Kiểu Nhiều camera trên 1 màn hình** (xếp 2–5 camera): **Bố cục** *Lưới đều* hoặc *1 hình lớn + các hình nhỏ*; **Khung ra** *Tự động* / *Ngang* / *Dọc* / *Vuông*; **Lấp ô / khung**; **Tiếng** (không, Camera 1–5, hoặc trộn tất cả); **Ghi tên ô**; **Hiện giờ quay**; **Căn theo giờ quay**; **Chuẩn hoá âm lượng**; nút **Xem thử bố cục…**.
 * **Ghép nhanh (các file phải cùng thông số)**: dùng `concat` demuxer với `-c copy` (chỉ áp dụng khi các file có cùng codec video, kích thước khung hình, fps và thông số âm thanh; nếu khác thông số sẽ báo lỗi để bạn bỏ tick).
 * Khi **không** tick *Ghép nhanh*: chuẩn hóa kích thước, lấp khung theo ô *Lấp khung* (mặc định thêm viền đen nếu lệch tỉ lệ), đồng bộ fps và âm thanh stereo `48000 Hz` (tạo luồng âm thanh im lặng nếu video gốc không có tiếng), xuất file `*_ghep.mp4`.
 
@@ -235,3 +249,21 @@ Mỗi tab đều có thanh công cụ quản lý danh sách đầu vào:
 * **Chất lượng**: `Nhỏ gọn`, `Cân bằng` (mặc định), `Cao (chậm hơn)` — áp dụng cho các tác vụ nén lại (đổi video, ghép, cắt chính xác, dọc ↔ ngang, âm thanh).
 * **Phát tiếng báo khi xong**: bật/tắt âm báo khi hoàn tất hoặc lỗi.
 * **▶ Bắt đầu / Huỷ / Mở thư mục / Giới thiệu**: chạy tác vụ, dừng tiến trình FFmpeg đang chạy, mở nhanh thư mục chứa file vừa xuất (trên Windows) và xem thông tin phiên bản.
+
+#### 9. Sửa & lọc (`fix`)
+
+* **Sửa file lỗi**: đóng gói lại nhanh, hoặc nén lại kỹ hơn.
+* **Khử nhiễu hình & tiếng**: mức Không/Nhẹ/Vừa/Mạnh cho hình và cho tiếng.
+* **Làm sáng video tối**: chỉnh sáng, tương phản, gamma; mức Vừa và Mạnh kèm giảm hạt. Xuất `*_sang.mp4`.
+* **Chống rung hình**: làm êm hình quay cầm tay (Nhẹ/Vừa/Mạnh). Xuất `*_chongrung.mp4`.
+
+#### 10. Chữ & logo (`mark`)
+
+* **Hiện giờ quay**: đọc từ tên file (không có thì dùng giờ sửa file trừ đi thời lượng); đồng hồ chạy theo video. Chọn vị trí và dạng *Ngày và giờ* / *Chỉ giờ*.
+* **Chèn chữ**: chữ tuỳ ý, có nền đen mờ cho dễ đọc.
+* **Chèn logo**: chọn ảnh (png/jpg…), vị trí, cỡ (5–30% bề ngang) và độ đậm. Xuất `*_chu.mp4`.
+
+#### 11. Che vùng (`mask`)
+
+* Bấm **Chọn vùng che…**, kéo chuột để khoanh một hoặc nhiều vùng, kéo thanh trượt để chọn khung hình thấy rõ vùng cần che.
+* **Kiểu che**: *Làm mờ*, *Mosaic (ô vuông)*, *Phủ đen*. Vùng được che suốt cả video; các file trong danh sách dùng chung các vùng đã khoanh. Xuất `*_che.mp4`.
