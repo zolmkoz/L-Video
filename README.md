@@ -1,8 +1,16 @@
-# Lò Video v1.5
+# Lò Video v1.6
 
 **Lò Video** là ứng dụng giao diện đồ họa (Tkinter) viết bằng Python, sử dụng **FFmpeg** để chuyển đổi, cắt/chia, ghép, đổi khung hình và nén âm thanh/video **hoàn toàn offline trên máy tính**. Ứng dụng hỗ trợ tăng tốc phần cứng (GPU) với cơ chế tự động rơi về CPU khi cần, hiển thị tiến độ và thời gian còn lại (ETA), tự động đặt tên file đầu ra để không ghi đè file cũ và lưu cấu hình người dùng tại `~/.lo_video.json`.
 
 ---
+
+## Có gì mới trong v1.6 (bố trí lại giao diện)
+
+* **Một danh sách file dùng chung** cho mọi chức năng: thêm hoặc kéo thả video một lần, chuyển sang chức năng nào cũng thấy đủ file. Danh sách luôn nằm phía trên, tuỳ chọn nằm phía dưới.
+* **Cột tick ☑** đầu mỗi dòng: chỉ những file được tick mới được xử lý. File mới thêm mặc định được tick. Bấm ô ☑/☐ hoặc phím Cách để đổi; bấm tiêu đề cột ☑ để tick/bỏ tick tất cả; menu **Tick ▾** có thêm "Đảo tick". Góc phải thanh công cụ hiện "Đã tick x/y file".
+* **Ghép video / nhiều camera** lấy các file đã tick theo thứ tự trong danh sách; các chức năng còn lại xử lý lần lượt từng file đã tick. **Xem trước** (Cắt, Che vùng) dùng dòng đang bấm chọn, nếu không có thì file tick đầu tiên.
+* **Tuỳ chọn chỉ hiện khi dùng được:** đổi kiểu (Nối tiếp / Nhiều camera, Tăng tốc / Bỏ đoạn tĩnh, các chế độ Cắt, Sửa & lọc...) thì ô không liên quan được **ẩn hẳn** thay vì làm mờ. Chữ & logo chỉ hiện ô nhập khi tick mục tương ứng. Mô tả mỗi chức năng rút gọn một dòng, bấm **Chi tiết…** để đọc đủ.
+* Các nút quản lý danh sách gom lại: **Xoá ▾** (dòng chọn / file đã tick / xoá hết), **Sắp xếp ▾**, **Tick ▾**.
 
 ## Có gì mới trong v1.5
 

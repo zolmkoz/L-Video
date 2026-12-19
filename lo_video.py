@@ -27,7 +27,7 @@ except ImportError:
     winsound = None
 APP_NAME = "Lò Video"  # tên hiện trên cửa sổ và trong phần Giới thiệu
 AUTHOR = "Made by zolmkoz"  # người tạo app, hiện ở cuối cửa sổ và trong phần Giới thiệu
-VERSION = "1.5"
+VERSION = "1.6"
 UI_FONT = "Segoe UI"
 BG, ACCENT, TEXT, MUTED, LINE = "#f3f4f6", "#2563eb", "#111827", "#6b7280", "#d1d5db"
 SENDTO = Path(os.environ.get("APPDATA", ".")) / "Microsoft" / "Windows" / "SendTo" / "Lò Video.lnk"
@@ -870,14 +870,18 @@ def plan(cmd, encoders):
 
 
 class Pages(ttk.Frame):
-    """Thanh chọn chức năng bên trái, nội dung bên phải. Dùng như ttk.Notebook."""
+    """Thanh chọn chức năng bên trái. Bên phải: danh sách file dùng chung (top) + tuỳ chọn (body)."""
 
     def __init__(self, parent):
         super().__init__(parent)
         self.side = ttk.Frame(self, style="Side.TFrame", padding=(8, 8))
         self.side.pack(side="left", fill="y")
-        self.body = ttk.Frame(self)
-        self.body.pack(side="left", fill="both", expand=True, padx=(12, 0))
+        right = ttk.Frame(self)
+        right.pack(side="left", fill="both", expand=True, padx=(12, 0))
+        self.body = ttk.Frame(right)  # đóng gói trước: màn nhỏ thì danh sách co lại, tuỳ chọn vẫn hiện
+        self.body.pack(side="bottom", fill="x", pady=(10, 0))
+        self.top = ttk.Frame(right)
+        self.top.pack(fill="both", expand=True)
         self.pages, self.current, self.shown = [], tk.IntVar(value=0), None
 
     def heading(self, text):
@@ -895,7 +899,7 @@ class Pages(ttk.Frame):
         if self.shown is not None:
             self.shown.pack_forget()
         self.shown = self.pages[self.current.get()]
-        self.shown.pack(in_=self.body, fill="both", expand=True)
+        self.shown.pack(in_=self.body, fill="x")
 
     def index(self, _which="current"):
         return self.current.get()
@@ -905,48 +909,53 @@ class Pages(ttk.Frame):
         self.show()
 
 
-class Tab(ttk.Frame):
-    """Một tab: danh sách file (kèm thông tin, trạng thái) và các tuỳ chọn riêng."""
+class FileBox(ttk.Frame):
+    """Danh sách file dùng chung cho mọi chức năng. Tick ☑ những file cần xử lý."""
 
-    def __init__(self, app, book, title, kind, hint):
-        super().__init__(book)
-        book.add(self, text=title)
-        self.app, self.kind, self.files = app, kind, []
+    def __init__(self, app, parent):
+        super().__init__(parent)
+        self.app = app
+        self.files, self.checked = [], set()
         self.info, self.state = {}, {}  # theo đường dẫn file
-        self.hint = ttk.Label(self, text=hint, style="Hint.TLabel", justify="left", wraplength=600)
-        self.hint.pack(anchor="w")
-        self.bind("<Configure>", lambda e: self.hint.config(wraplength=max(260, e.width - 8)))
         bar = ttk.Frame(self)
-        bar.pack(fill="x", pady=6)
-        buttons = [("+ Thêm file…", self.add), ("Thêm thư mục…", self.add_folder),
-                   ("Bỏ file chọn", self.remove),
-                   ("Xoá danh sách", self.clear),
-                   ("▲", lambda: self.move(-1)), ("▼", lambda: self.move(1))]
-        for text, action in buttons:
-            ttk.Button(bar, text=text, command=action, width=3 if len(text) == 1 else None).pack(
+        bar.pack(fill="x", pady=(0, 6))
+        ttk.Button(bar, text="+ Thêm file…", command=self.add).pack(side="left", padx=(0, 6))
+        ttk.Button(bar, text="Thêm thư mục…", command=self.add_folder).pack(side="left", padx=(0, 6))
+        self.menu_button(bar, "Xoá ▾", [("Xoá dòng đang chọn", self.remove),
+                                         ("Xoá các file đã tick", self.remove_checked),
+                                         ("Xoá hết", self.clear)])
+        for text, step in (("▲", -1), ("▼", 1)):
+            ttk.Button(bar, text=text, width=3, command=lambda s=step: self.move(s)).pack(
                 side="left", padx=(0, 6))
-        sort_btn = ttk.Menubutton(bar, text="Sắp xếp ▾")
-        menu = tk.Menu(sort_btn, tearoff=False)
-        menu.add_command(label="Theo tên (1, 2, 10…)", command=lambda: self.sort("name"))
-        menu.add_command(label="Theo giờ quay (đọc từ tên file)", command=lambda: self.sort("time"))
-        sort_btn["menu"] = menu
-        sort_btn.pack(side="left")
+        self.menu_button(bar, "Sắp xếp ▾", [("Theo tên (1, 2, 10…)", lambda: self.sort("name")),
+                                             ("Theo giờ quay (đọc từ tên file)",
+                                              lambda: self.sort("time"))])
+        self.menu_button(bar, "Tick ▾", [("Tick tất cả", lambda: self.tick("all")),
+                                          ("Bỏ tick tất cả", lambda: self.tick("none")),
+                                          ("Đảo tick", lambda: self.tick("flip"))])
+        self.count = tk.StringVar()
+        ttk.Label(bar, textvariable=self.count, style="Hint.TLabel").pack(side="right")
         box = ttk.Frame(self)
         box.pack(fill="both", expand=True)
-        self.tree = ttk.Treeview(box, columns=("name", "info", "state"),
-                                 show="headings", height=4 if self.winfo_screenheight() < 800 else 6)
-        for col, text, width, stretch in (("name", "Tên file", 250, True),
-                                          ("info", "Thông tin", 340, True),
-                                          ("state", "Trạng thái", 130, False)):
+        self.tree = ttk.Treeview(box, columns=("ok", "name", "info", "state"), show="headings",
+                                 height=4 if self.winfo_screenheight() < 800 else 6)
+        self.tree.heading("ok", text="☑", command=self.tick_all_or_none)
+        self.tree.column("ok", width=34, stretch=False, anchor="center")
+        for col, text, width, stretch in (("name", "Tên file", 230, True),
+                                          ("info", "Thông tin", 300, True),
+                                          ("state", "Trạng thái", 120, False)):
             self.tree.heading(col, text=text, anchor="w")
             self.tree.column(col, width=width, stretch=stretch, anchor="w")
         scroll = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
+        self.tree.bind("<Button-1>", self.click)
+        self.tree.bind("<space>", self.space)
         self.empty = tk.Label(  # dòng hướng dẫn khi danh sách còn trống
             self.tree, bg="white", fg="#9ca3af", justify="center", cursor="hand2",
-            font=(UI_FONT, 11), text=("Kéo thả file vào đây\nhoặc bấm “+ Thêm file…”" if TkinterDnD
+            font=(UI_FONT, 11), text=("Kéo thả video vào đây (dùng chung cho mọi chức năng)\n"
+                                       "hoặc bấm “+ Thêm file…”" if TkinterDnD
                                        else "Bấm “+ Thêm file…” để chọn file"))
         self.empty.bind("<Button-1>", lambda e: self.add())
         for widget in (self.tree, self.empty):
@@ -956,39 +965,70 @@ class Tab(ttk.Frame):
                     widget.dnd_bind("<<Drop>>", self.drop)
                 except tk.TclError:
                     pass
-        self.card = ttk.LabelFrame(self, text="Tuỳ chọn", padding=(10, 6))
-        self.card.pack(fill="x", pady=(10, 0))
-        self.options = ttk.Frame(self.card)
-        self.options.pack(fill="x")
         self.refresh()
 
-    def new_row(self):
-        """Mở một hàng tuỳ chọn mới bên dưới; combo() và entry() sau đó đặt vào hàng này."""
-        self.options = ttk.Frame(self.card)
-        self.options.pack(fill="x", pady=(6, 0))
+    def menu_button(self, bar, text, items):
+        button = ttk.Menubutton(bar, text=text)
+        menu = tk.Menu(button, tearoff=False)
+        for label, command in items:
+            menu.add_command(label=label, command=command)
+        button["menu"] = menu
+        button.pack(side="left", padx=(0, 6))
 
-    def combo(self, label, values, width=None):
-        var = tk.StringVar(value=values[0])
-        ttk.Label(self.options, text=label).pack(side="left")
-        box = ttk.Combobox(self.options, textvariable=var, values=values, state="readonly",
-                           width=width or max(11, max(len(v) for v in values) + 1))
-        box.pack(side="left", padx=(6, 16))
-        var.box = box
-        return var
-
-    def entry(self, label, value, width=10, gap=16):
-        var = tk.StringVar(value=value)
-        ttk.Label(self.options, text=label).pack(side="left")
-        box = ttk.Entry(self.options, textvariable=var, width=width)
-        box.pack(side="left", padx=(6, gap))
-        var.box = box
-        return var
+    def checked_files(self):
+        return [f for f in self.files if f in self.checked]
 
     def picked(self):
-        return sorted(int(i) for i in self.tk.splitlist(self.tree.selection()))
+        return sorted(int(i) for i in self.tree.selection())
+
+    def current(self):
+        """File để xem trước: dòng đang chọn, nếu không thì file tick đầu tiên."""
+        sel = self.picked()
+        if sel:
+            return self.files[sel[0]]
+        ticked = self.checked_files()
+        return ticked[0] if ticked else (self.files[0] if self.files else None)
+
+    def box_text(self, f):
+        return "☑" if f in self.checked else "☐"
+
+    def update_count(self):
+        n = len(self.checked_files())
+        self.count.set(f"Đã tick {n}/{len(self.files)} file" if self.files else "")
+
+    def click(self, event):
+        if self.tree.identify_region(event.x, event.y) == "cell" \
+                and self.tree.identify_column(event.x) == "#1":
+            row = self.tree.identify_row(event.y)
+            if row:
+                self.toggle(int(row))
+                return "break"
+
+    def space(self, _event):
+        for i in self.picked():
+            self.toggle(i)
+        return "break"
+
+    def toggle(self, i):
+        self.checked.symmetric_difference_update({self.files[i]})
+        self.redraw_ticks()
+
+    def tick(self, how):
+        everyone = set(self.files)
+        self.checked = everyone if how == "all" else set() if how == "none" else everyone - self.checked
+        self.redraw_ticks()
+
+    def tick_all_or_none(self):
+        self.tick("none" if self.files and len(self.checked_files()) == len(self.files) else "all")
+
+    def redraw_ticks(self):
+        for i, f in enumerate(self.files):
+            self.tree.set(str(i), "ok", self.box_text(f))
+        self.update_count()
 
     def refresh(self, select=None):
         self._refresh(select)
+        self.update_count()
         if self.files:
             self.empty.place_forget()
         else:
@@ -999,7 +1039,7 @@ class Tab(ttk.Frame):
         self.tree.delete(*self.tree.get_children())
         for i, f in enumerate(self.files):
             self.tree.insert("", "end", iid=str(i), values=(
-                f"{i + 1}. {f.name}", self.info.get(f, ""), self.state.get(f, "")))
+                self.box_text(f), f"{i + 1}. {f.name}", self.info.get(f, ""), self.state.get(f, "")))
         self.tree.selection_set([str(i) for i in keep if i < len(self.files)])
 
     def set_cell(self, path, column, text):
@@ -1032,6 +1072,7 @@ class Tab(ttk.Frame):
         fresh = [p for p in dict.fromkeys(new) if p not in self.info]
         for p in fresh:
             self.info[p] = "Đang đọc…"
+        self.checked.update(new)  # file mới thêm mặc định được tick
         self.files += new
         self.refresh()
         if fresh:
@@ -1040,10 +1081,17 @@ class Tab(ttk.Frame):
     def remove(self):
         for i in reversed(self.picked()):
             del self.files[i]
+        self.checked &= set(self.files)
+        self.refresh(select=[])
+
+    def remove_checked(self):
+        self.files = [f for f in self.files if f not in self.checked]
+        self.checked.clear()
         self.refresh(select=[])
 
     def clear(self):
         self.files.clear()
+        self.checked.clear()
         self.refresh(select=[])
 
     def move(self, step):
@@ -1054,6 +1102,96 @@ class Tab(ttk.Frame):
         for i in (picked if step < 0 else reversed(picked)):
             self.files[i], self.files[i + step] = self.files[i + step], self.files[i]
         self.refresh(select=[i + step for i in picked])
+
+
+class Tab(ttk.Frame):
+    """Một chức năng: chỉ chứa mô tả ngắn và các tuỳ chọn riêng. File lấy từ danh sách dùng chung."""
+
+    def __init__(self, app, book, title, kind, hint):
+        super().__init__(book)
+        book.add(self, text=title)
+        self.app, self.kind = app, kind
+        self.frozen, self.hidden = None, set()
+        short = hint.split(". ")[0].rstrip(".") + "."
+        head = ttk.Frame(self)
+        head.pack(fill="x")
+        self.hint = ttk.Label(head, text=short, style="Hint.TLabel", justify="left", wraplength=560)
+        self.hint.pack(side="left", fill="x", expand=True)
+        if short != hint:
+            ttk.Button(head, text="Chi tiết…",
+                       command=lambda: messagebox.showinfo(title.strip(), hint)).pack(side="right")
+        self.bind("<Configure>", lambda e: self.hint.config(wraplength=max(260, e.width - 110)))
+        self.card = ttk.LabelFrame(self, text="Tuỳ chọn", padding=(10, 6))
+        self.card.pack(fill="x", pady=(8, 0))
+        self.options = ttk.Frame(self.card)
+        self.options.pack(fill="x")
+        self.rows = [self.options]
+
+    @property
+    def files(self):
+        """Các file đang được tick trong danh sách dùng chung, theo thứ tự trong danh sách."""
+        return self.app.box.checked_files()
+
+    def set_cell(self, path, column, text):
+        self.app.box.set_cell(path, column, text)
+
+    def new_row(self):
+        """Mở một hàng tuỳ chọn mới bên dưới; combo() và entry() sau đó đặt vào hàng này."""
+        self.options = ttk.Frame(self.card)
+        self.options.pack(fill="x", pady=(6, 0))
+        self.rows.append(self.options)
+
+    def combo(self, label, values, width=None):
+        var = tk.StringVar(value=values[0])
+        var.label = ttk.Label(self.options, text=label)
+        var.label.pack(side="left")
+        box = ttk.Combobox(self.options, textvariable=var, values=values, state="readonly",
+                           width=width or max(11, max(len(v) for v in values) + 1))
+        box.pack(side="left", padx=(6, 16))
+        var.box = box
+        return var
+
+    def entry(self, label, value, width=10, gap=16):
+        var = tk.StringVar(value=value)
+        var.label = ttk.Label(self.options, text=label)
+        var.label.pack(side="left")
+        box = ttk.Entry(self.options, textvariable=var, width=width)
+        box.pack(side="left", padx=(6, gap))
+        var.box = box
+        return var
+
+    def freeze(self):
+        """Ghi nhớ vị trí các ô để ẩn/hiện từng ô mà không làm xô lệch hàng."""
+        info = lambda w: {k: v for k, v in w.pack_info().items() if k != "in"}
+        self.frozen = [(row, info(row), [(w, info(w)) for w in row.pack_slaves()])
+                       for row in self.card.pack_slaves()]
+        self.relayout()
+
+    def show_only(self, hidden):
+        """Ẩn hẳn các ô (hoặc cả hàng) trong `hidden`, hiện phần còn lại."""
+        self.hidden = set(hidden)
+        self.relayout()
+
+    def relayout(self):
+        if self.frozen is None:
+            return
+        for row, _, cells in self.frozen:
+            row.pack_forget()
+            for w, _ in cells:
+                w.pack_forget()
+        shown = False
+        for row, row_info, cells in self.frozen:
+            visible = [(w, i) for w, i in cells if w not in self.hidden]
+            if row in self.hidden or not visible:
+                continue
+            row.pack(**row_info)
+            for w, i in visible:
+                w.pack(**i)
+            shown = True
+        if shown:  # chức năng không có tuỳ chọn nào thì ẩn luôn khung Tuỳ chọn
+            self.card.pack(fill="x", pady=(8, 0))
+        else:
+            self.card.pack_forget()
 
 
 class Preview(tk.Toplevel):
@@ -1433,6 +1571,8 @@ class App:
         book.pack(fill="both", expand=True)
         ttk.Label(book.side, text=f"{APP_NAME} v{VERSION}\n{AUTHOR}", style="Foot.TLabel",
                   justify="left").pack(side="bottom", anchor="w", padx=8)
+        self.box = FileBox(self, book.top)  # danh sách file dùng chung cho mọi chức năng
+        self.box.pack(fill="both", expand=True)
         book.heading("CHUYỂN ĐỔI")
         a = Tab(self, book, " Âm thanh ", "audio",
                 "Đổi định dạng âm thanh, hoặc tách tiếng từ video.")
@@ -1442,11 +1582,14 @@ class App:
         v = Tab(self, book, " Đổi video ", "video", "Đổi định dạng và hạ độ phân giải video.")
         v.fmt = v.combo("Đổi sang", list(VIDEO))
         v.size = v.combo("Độ phân giải", SIZES)
-        v.fast = tk.BooleanVar()
-        ttk.Checkbutton(v.options, variable=v.fast, text="Đổi nhanh (không nén)").pack(side="left")
-        v.norm = tk.BooleanVar()
-        ttk.Checkbutton(v.options, variable=v.norm, text="Chuẩn hoá âm lượng").pack(
-            side="left", padx=(16, 0))
+        v.fast, v.norm = tk.BooleanVar(), tk.BooleanVar()
+        v.fast_box = ttk.Checkbutton(v.options, variable=v.fast, text="Đổi nhanh (không nén)")
+        v.fast_box.pack(side="left")
+        v.norm_box = ttk.Checkbutton(v.options, variable=v.norm, text="Chuẩn hoá âm lượng")
+        v.norm_box.pack(side="left", padx=(16, 0))
+        self.video = v
+        v.fast.trace_add("write", lambda *a: self.video_mode())
+        self.video_mode()
         o = Tab(self, book, " Dọc/Ngang ", "orient",
                 "Đổi khung hình video dọc sang ngang (hoặc ngược lại, hoặc vuông) "
                 "để đăng TikTok, YouTube, Facebook…")
@@ -1510,6 +1653,7 @@ class App:
         c.new_row()
         c.parts = c.entry("Chia thành", "3", width=5, gap=6)
         ttk.Label(c.options, text="phần bằng nhau").pack(side="left", padx=(0, 24))
+        c.new_row()
         c.chunk = c.entry("Mỗi phần dài", "10:00", width=8, gap=6)
         ttk.Label(c.options, text="(10:00 = 10 phút)").pack(side="left")
         self.cut = c
@@ -1563,7 +1707,8 @@ class App:
         mk.use_logo, mk.logo = tk.BooleanVar(), tk.StringVar()
         ttk.Checkbutton(mk.options, variable=mk.use_logo, text="Chèn logo").pack(
             side="left", padx=(0, 6))
-        ttk.Button(mk.options, text="Chọn ảnh logo…", command=self.pick_logo).pack(side="left")
+        mk.logo_btn = ttk.Button(mk.options, text="Chọn ảnh logo…", command=self.pick_logo)
+        mk.logo_btn.pack(side="left")
         mk.logo_label = ttk.Label(mk.options, text="  chưa chọn")
         mk.logo_label.pack(side="left")
         mk.new_row()
@@ -1573,6 +1718,9 @@ class App:
         mk.logo_size.set("10%")
         mk.logo_alpha = mk.combo("Độ đậm", LOGO_ALPHAS)
         self.mark_tab = mk
+        for var in (mk.use_time, mk.use_text, mk.use_logo):
+            var.trace_add("write", lambda *a: self.mark_mode())
+        self.mark_mode()
         mz = Tab(self, book, " Che vùng ", "mask",
                  "Che biển số, khuôn mặt… bằng cách khoanh vùng trên một khung hình. Vùng được che "
                  "suốt cả video, hợp với camera đặt cố định. Các file trong danh sách dùng chung "
@@ -1590,6 +1738,8 @@ class App:
         z.mb = z.entry("Dung lượng mong muốn (MB)", "25")
         z.preset.box.bind("<<ComboboxSelected>>", lambda e: self.apply_preset(z))
         self.tabs = [a, v, o, g, m, c, r, f, mk, mz, z]
+        for t in self.tabs:
+            t.freeze()
 
         settings = load_settings()
         book.select(min(settings["tab"], len(self.tabs) - 1))
@@ -1702,26 +1852,43 @@ class App:
         else:
             tab.mb.set(str(value))
 
+    @staticmethod
+    def g(*variables):
+        """Các ô (nhãn + hộp) của combo()/entry() để ẩn hoặc hiện cùng nhau."""
+        return [w for var in variables for w in (var.label, var.box)]
+
+    def video_mode(self):
+        v = self.video
+        v.show_only(self.g(v.size) + [v.norm_box] if v.fast.get() else [])
+
+    def mark_mode(self):
+        t, hidden = self.mark_tab, []
+        if not t.use_time.get():
+            hidden += self.g(t.time_pos, t.time_fmt)
+        if not t.use_text.get():
+            hidden += self.g(t.text, t.text_pos)
+        if not t.use_logo.get():
+            hidden += [t.logo_btn, t.logo_label] + self.g(t.logo_pos, t.logo_size, t.logo_alpha)
+        t.show_only(hidden)
+
     def shrink_mode(self):
-        """Tăng tốc dùng ô Tốc độ; bỏ đoạn tĩnh dùng ô Độ nhạy."""
-        r, fast = self.shrink, self.shrink.mode.get() == SHRINK[0]
-        r.speed.box.config(state="readonly" if fast else "disabled")
-        r.sens.box.config(state="disabled" if fast else "readonly")
+        """Tăng tốc chỉ hiện ô Tốc độ; bỏ đoạn tĩnh chỉ hiện ô Độ nhạy."""
+        r = self.shrink
+        r.show_only(self.g(r.sens) if r.mode.get() == SHRINK[0] else self.g(r.speed))
 
     def merge_mode(self):
         m, grid = self.merge, self.merge.mode.get() == MERGE_MODES[1]
         if getattr(m, "was_grid", None) != grid:  # đổi kiểu ghép thì đặt lại cách lấp khung cho hợp
             m.fitm.set(FIT_MODES[0] if grid else FIT_MODES[3])
             m.was_grid = grid
-        for box in (m.layout.box, m.shape.box, m.audio.box, m.names.box):
-            box.config(state="readonly" if grid else "disabled")
-        for box in (m.stamp_box, m.align_box):
-            box.config(state="normal" if grid else "disabled")
-        m.fast_box.config(state="disabled" if grid else "normal")
-        fast = not grid and m.fast.get()
-        m.fitm.box.config(state="disabled" if fast else "readonly")
-        m.norm_box.config(state="disabled" if fast else "normal")
-        m.view.config(state="normal" if grid else "disabled")
+        hidden = []
+        if grid:
+            hidden += [m.fast_box]
+        else:
+            hidden += self.g(m.layout, m.audio, m.shape, m.names) + [m.stamp_box, m.align_box, m.view]
+            if m.fast.get():
+                hidden += self.g(m.size, m.fitm) + [m.norm_box]
+        m.show_only(hidden)
 
     def preview_layout(self):
         m = self.merge
@@ -1732,10 +1899,14 @@ class App:
 
     def fix_mode(self):
         f, mode = self.fix, self.fix.mode.get()
-        f.repair.box.config(state="readonly" if mode == FIX[0] else "disabled")
-        for var in (f.vden, f.aden):
-            var.box.config(state="readonly" if mode == FIX[1] else "disabled")
-        f.level.box.config(state="readonly" if mode in FIX[2:] else "disabled")
+        hidden = []
+        if mode != FIX[0]:
+            hidden += self.g(f.repair)
+        if mode != FIX[1]:
+            hidden += self.g(f.vden, f.aden)
+        if mode not in FIX[2:]:
+            hidden += self.g(f.level)
+        f.show_only(hidden)
 
     def pick_logo(self):
         chosen = filedialog.askopenfilename(
@@ -1748,11 +1919,10 @@ class App:
 
     def pick_regions(self):
         t = self.mask
-        if not t.files:
-            messagebox.showinfo("Thiếu file", "Hãy thêm video vào danh sách trước.")
+        src = self.box.current()
+        if src is None:
+            messagebox.showinfo("Thiếu file", "Hãy thêm video vào danh sách (bấm một dòng để chọn video cần xem).")
             return
-        picked = t.picked()
-        src = t.files[picked[0] if picked else 0]
         try:
             info = probe(self.ffmpeg, src)
         except OSError:
@@ -1770,7 +1940,7 @@ class App:
         audio = all(p.suffix.lower() in AUDIO_EXT for p in paths)
         tab = self.tabs[0] if audio else self.tabs[last or 1]
         self.book.select(tab)
-        tab.add_files(paths)
+        self.box.add_files(paths)
 
     def sendto_text(self):
         self.more.entryconfig(0, label="Gỡ khỏi menu Gửi tới" if SENDTO.exists()
@@ -1830,21 +2000,19 @@ class App:
             self.save()
 
     def cut_mode(self, name=None):
-        """Chỉ bật các ô nhập thuộc chế độ cắt đang chọn."""
+        """Chỉ hiện các ô nhập thuộc chế độ cắt đang chọn."""
         c = self.cut
         if name:
             c.mode.set(name)
         active = CUT_MODES.index(c.mode.get())
-        for var, which in ((c.start, 0), (c.end, 0), (c.ranges, 1), (c.parts, 2), (c.chunk, 3)):
-            var.box.config(state="normal" if active == which else "disabled")
+        c.show_only([row for i, row in enumerate(c.rows[1:5]) if i != active])
 
     def preview(self):
         c = self.cut
-        if not c.files:
-            messagebox.showinfo("Thiếu file", "Hãy thêm video vào danh sách trước.")
+        src = self.box.current()
+        if src is None:
+            messagebox.showinfo("Thiếu file", "Hãy thêm video vào danh sách (bấm một dòng để chọn video cần xem).")
             return
-        picked = c.picked()
-        src = c.files[picked[0] if picked else 0]
         try:
             info = probe(self.ffmpeg, src)
         except OSError:
@@ -1876,7 +2044,7 @@ class App:
             messagebox.showinfo("Quá nhiều camera", "Chế độ nhiều camera xếp tối đa 5 camera.")
             return
         if len(tab.files) < need:
-            messagebox.showinfo("Thiếu file", f"Cần thêm ít nhất {need} file.")
+            messagebox.showinfo("Thiếu file", f"Cần ít nhất {need} file được tick ☑ trong danh sách.")
             return
         opt = {"kind": tab.kind, "folder": self.folder.get(), "fmt": "gif",
                "size": SIZES[0], "start": 0, "length": 5, "q": QUALITY[self.quality.get()]}
