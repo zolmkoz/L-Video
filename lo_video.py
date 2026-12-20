@@ -27,7 +27,7 @@ except ImportError:
     winsound = None
 APP_NAME = "Lò Video"  # tên hiện trên cửa sổ và trong phần Giới thiệu
 AUTHOR = "Made by zolmkoz"  # người tạo app, hiện ở cuối cửa sổ và trong phần Giới thiệu
-VERSION = "1.6"
+VERSION = "1.9"
 UI_FONT = "Segoe UI"
 BG, ACCENT, TEXT, MUTED, LINE = "#f3f4f6", "#2563eb", "#111827", "#6b7280", "#d1d5db"
 SENDTO = Path(os.environ.get("APPDATA", ".")) / "Microsoft" / "Windows" / "SendTo" / "Lò Video.lnk"
@@ -57,6 +57,7 @@ def load_settings():
         "gpu": bool(data.get("gpu", True)),
         "quality": data.get("quality") if data.get("quality") in QUALITY else DEFAULT_QUALITY,
         "sound": bool(data.get("sound", True)),
+        "ui": "classic" if data.get("ui") == "classic" else "modern",
         "parallel": 2 if data.get("parallel") == 2 else 1,
         "tab": data["tab"] if isinstance(data.get("tab"), int) and data["tab"] >= 0 else 0,
     }
@@ -178,6 +179,40 @@ def fmt_time(sec):
 _PROBES = {}  # nhớ kết quả đọc file: mỗi file chỉ phải đọc một lần, kể cả khi xử lý lô lớn
 
 
+PROBE_OPTS = ["-analyzeduration", "100M", "-probesize", "100M"]
+
+
+def with_probe(cmd):
+    """Cho FFmpeg dò sâu hơn ở đầu file: cứu được video camera mà thông tin mã hoá đến muộn."""
+    cmd = list(cmd)
+    for i in reversed([i for i, x in enumerate(cmd) if x == "-i"]):
+        cmd[i:i] = PROBE_OPTS
+    return cmd
+
+
+def explain_error(detail):
+    """Dịch lỗi FFmpeg thường gặp sang lời dễ hiểu, giữ chi tiết gốc để tra cứu."""
+    low = detail.lower()
+    hints = (
+        (("pps id out of range", "dimensions not set", "could not find codec parameters",
+          "unspecified size"),
+         "File thiếu thông tin mã hoá ở phần đầu (hay gặp ở video camera bị ngắt hoặc file bị cắt "
+         "mất đoạn đầu). App đã thử dò sâu hơn mà vẫn không được. Thử: chức năng Sửa & lọc → "
+         "Kỹ (nén lại), hoặc cắt bỏ vài giây đầu."),
+        (("moov atom not found",),
+         "File MP4 bị mất phần cuối (thường do ngắt điện lúc đang ghi) nên không đọc được. "
+         "FFmpeg không cứu được loại lỗi này."),
+        (("invalid data found",), "File hỏng hoặc không phải video hợp lệ. Thử chức năng Sửa & lọc."),
+        (("no space left",), "Ổ đĩa đã đầy. Hãy giải phóng dung lượng hoặc chọn thư mục lưu khác."),
+        (("permission denied", "access is denied"),
+         "Không ghi được vào thư mục lưu. Hãy chọn thư mục khác."),
+    )
+    for keys, text in hints:
+        if any(k in low for k in keys):
+            return f"{text}\n\n(Chi tiết kỹ thuật: {detail[-200:].strip()})"
+    return detail or "FFmpeg báo lỗi không rõ nguyên nhân."
+
+
 def probe(ffmpeg, path):
     """Đọc thời lượng, hình và tiếng của một file."""
     try:
@@ -187,8 +222,11 @@ def probe(ffmpeg, path):
         key = None
     if key in _PROBES:
         return dict(_PROBES[key])
-    text = subprocess.run([ffmpeg, "-hide_banner", "-i", str(path)], capture_output=True,
-                          encoding="utf-8", errors="replace", creationflags=NO_WINDOW).stderr
+    for extra in ([], PROBE_OPTS):  # không thấy kích thước hình thì dò sâu hơn
+        text = subprocess.run([ffmpeg, "-hide_banner", *extra, "-i", str(path)], capture_output=True,
+                              encoding="utf-8", errors="replace", creationflags=NO_WINDOW).stderr
+        if re.search(r"Video: \w+.*?, \d{2,5}x\d{2,5}", text) or "Audio:" in text:
+            break
     dur = re.search(r"Duration: (\d+:\d+:\d+\.\d+)", text)
     video = re.search(r"Video: (\w+).*?, (\d{2,5})x(\d{2,5})", text)
     audio = re.search(r"Audio: (\w+).*?, (\d+) Hz, ([^,\n]+)", text)
@@ -368,6 +406,17 @@ def write_text(folder, name, content):
     file = Path(folder) / name
     file.write_text(content, encoding="utf-8")
     return file
+
+
+TIME_SOURCES = ["Tên file (mặc định)", "Tự nhập"]
+
+
+def manual_stamp(parts):
+    """Ngày giờ người dùng gõ (ngày, tháng, năm, giờ, phút, giây) -> giây kể từ 1970 theo giờ máy."""
+    d, mo, y, h, mi, sec = (int(str(x).strip()) for x in parts)
+    if not 1970 <= y <= 2100:
+        raise ValueError("năm ngoài khoảng 1970–2100")
+    return datetime(y, mo, d, h, mi, sec).timestamp()
 
 
 def stamp_text(start, fmt):
@@ -909,6 +958,43 @@ class Pages(ttk.Frame):
         self.show()
 
 
+class TopTabs(ttk.Frame):
+    """Giao diện cổ điển: hàng tab ngang phía trên. Dùng như Pages."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.strip = ttk.Notebook(self)
+        self.strip.pack(fill="x")
+        self.body = ttk.Frame(self)
+        self.body.pack(side="bottom", fill="x", pady=(8, 0))
+        self.top = ttk.Frame(self)
+        self.top.pack(fill="both", expand=True, pady=(8, 0))
+        self.pages, self.shown = [], None
+        self.strip.bind("<<NotebookTabChanged>>", lambda e: self.show())
+
+    def heading(self, text):
+        pass
+
+    def add(self, widget, text=""):
+        self.pages.append(widget)
+        self.strip.add(ttk.Frame(self.strip, height=1), text=text.strip())
+
+    def show(self):
+        page = self.pages[self.strip.index("current")]
+        if page is not self.shown:
+            if self.shown is not None:
+                self.shown.pack_forget()
+            page.pack(in_=self.body, fill="x")
+            self.shown = page
+
+    def index(self, _which="current"):
+        return self.strip.index("current")
+
+    def select(self, which):
+        self.strip.select(which if isinstance(which, int) else self.pages.index(which))
+        self.show()
+
+
 class FileBox(ttk.Frame):
     """Danh sách file dùng chung cho mọi chức năng. Tick ☑ những file cần xử lý."""
 
@@ -917,6 +1003,7 @@ class FileBox(ttk.Frame):
         self.app = app
         self.files, self.checked = [], set()
         self.info, self.state = {}, {}  # theo đường dẫn file
+        self.outputs, self.errors = {}, {}  # file xuất ra / lý do lỗi, để bấm vào cột Trạng thái
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, 6))
         ttk.Button(bar, text="+ Thêm file…", command=self.add).pack(side="left", padx=(0, 6))
@@ -997,12 +1084,21 @@ class FileBox(ttk.Frame):
         self.count.set(f"Đã tick {n}/{len(self.files)} file" if self.files else "")
 
     def click(self, event):
-        if self.tree.identify_region(event.x, event.y) == "cell" \
-                and self.tree.identify_column(event.x) == "#1":
-            row = self.tree.identify_row(event.y)
-            if row:
-                self.toggle(int(row))
-                return "break"
+        if self.tree.identify_region(event.x, event.y) != "cell":
+            return
+        col, row = self.tree.identify_column(event.x), self.tree.identify_row(event.y)
+        if not row:
+            return
+        if col == "#1":
+            self.toggle(int(row))
+            return "break"
+        if col == "#4":  # Xong ✓ -> nhảy tới file đã xuất; Lỗi ✗ -> xem chi tiết
+            f = self.files[int(row)]
+            text = self.state.get(f, "")
+            if text.startswith("Xong") and f in self.outputs:
+                reveal(self.outputs[f])
+            elif text.startswith("Lỗi") and f in self.errors:
+                messagebox.showerror("Chi tiết lỗi", self.errors[f])
 
     def space(self, _event):
         for i in self.picked():
@@ -1538,6 +1634,217 @@ class LayoutPreview(tk.Toplevel):
             self.render()
 
 
+HISTORY = Path.home() / ".lo_video_history.json"
+HISTORY_MAX = 50  # đầy thì tự bỏ mục cũ nhất
+HISTORY_KEYS = ("t", "kind", "srcs", "outs", "status", "detail", "size_in", "size_out", "engine", "secs")
+KIND_NAMES = {"audio": "Âm thanh", "video": "Đổi video", "orient": "Dọc/Ngang", "gif": "GIF",
+              "merge": "Ghép video", "cut": "Cắt/chia", "shrink": "Rút gọn", "fix": "Sửa & lọc",
+              "mark": "Chữ & logo", "mask": "Che vùng", "zip": "Nén"}
+
+
+def load_history():
+    try:
+        data = json.loads(HISTORY.read_text(encoding="utf-8"))
+        ok = [e for e in data if isinstance(e, dict) and all(k in e for k in HISTORY_KEYS)
+              and e["status"] in ("ok", "err", "cancel")]
+        return ok[-HISTORY_MAX:]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def save_history(items):
+    try:
+        HISTORY.write_text(json.dumps([{k: e[k] for k in HISTORY_KEYS} for e in items],
+                                      ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def reveal(path):
+    """Mở thư mục và chọn sẵn file; file đã bị di chuyển hoặc xoá thì mở thư mục chứa nó."""
+    path = Path(path)
+    if os.name != "nt":
+        return
+    if path.exists():
+        subprocess.Popen(f'explorer /select,"{path}"')
+    else:
+        folder = next((q for q in path.parents if q.exists()), None)
+        if folder:
+            os.startfile(folder)
+
+
+def parse_gpu_names(text):
+    """Từ danh sách tên card của Windows, lấy tên đầy đủ theo hãng."""
+    names = {}
+    for line in text.splitlines():
+        name = re.sub(r"\s+", " ", re.sub(r"\((R|TM)\)", "", line, flags=re.I)).strip()
+        low = name.lower()
+        vendor = ("NVIDIA" if "nvidia" in low else "Intel" if "intel" in low
+                  else "AMD" if ("amd" in low or "radeon" in low) else None)
+        if vendor and vendor not in names:
+            names[vendor] = name
+    return names
+
+
+def gpu_names():
+    if os.name != "nt":
+        return {}
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                              "(Get-CimInstance Win32_VideoController).Name"], capture_output=True,
+                             encoding="utf-8", errors="replace", timeout=20,
+                             creationflags=NO_WINDOW).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return parse_gpu_names(out)
+
+
+def size_text(a, b):
+    mb = lambda n: f"{n / 1048576:.0f}" if n >= 10 * 1048576 else f"{n / 1048576:.1f}"
+    text = f"{mb(a)} → {mb(b)} MB"
+    return text + (f" (−{round((1 - b / a) * 100)}%)" if a and b < a else "")
+
+
+class HistoryWindow(tk.Toplevel):
+    """Lịch sử các lần xuất gần nhất. Bấm đúp một dòng để nhảy tới file đã xuất."""
+
+    ICONS = {"ok": "✓", "err": "✗", "cancel": "⏹"}
+
+    def __init__(self, app):
+        super().__init__(app.root)
+        self.app = app
+        self.title("Lịch sử xuất file")
+        self.geometry("960x460")
+        self.minsize(760, 340)
+        self.configure(background=BG)
+        bar = ttk.Frame(self, padding=(10, 8))
+        bar.pack(fill="x")
+        for text, command in (("Hiện trong thư mục", self.reveal_selected), ("Mở video", self.open_selected),
+                              ("Thử lại", self.retry_selected)):
+            ttk.Button(bar, text=text, command=command).pack(side="left", padx=(0, 6))
+        ttk.Button(bar, text="Xoá hết", command=self.clear_all).pack(side="right")
+        ttk.Button(bar, text="Xoá mục đã hoàn tất", command=self.clear_done).pack(side="right", padx=6)
+        self.info = tk.StringVar(value="Bấm đúp một dòng để mở thư mục chứa file đã xuất.")
+        ttk.Label(self, textvariable=self.info, style="Hint.TLabel", wraplength=900,
+                  justify="left").pack(side="bottom", fill="x", padx=12, pady=(4, 10))
+        box = ttk.Frame(self, padding=(10, 0))
+        box.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(box, columns=("st", "time", "kind", "files", "result", "engine"),
+                                 show="headings", selectmode="browse")
+        for col, text, width, stretch in (("st", "", 34, False), ("time", "Lúc", 90, False),
+                                          ("kind", "Chức năng", 100, False), ("files", "File", 290, True),
+                                          ("result", "Kết quả", 150, False), ("engine", "Xử lý bằng", 230, True)):
+            self.tree.heading(col, text=text, anchor="w")
+            self.tree.column(col, width=width, stretch=stretch, anchor="center" if col == "st" else "w")
+        self.tree.tag_configure("missing", foreground="#9ca3af")
+        self.tree.tag_configure("err", foreground="#b91c1c")
+        scroll = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        self.tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self.tree.bind("<Double-1>", lambda e: self.reveal_selected())
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self.show_info())
+        self.tree.bind("<Button-3>", self.popup)
+        self.menu = tk.Menu(self, tearoff=False)
+        for text, command in (("Hiện trong thư mục", self.reveal_selected), ("Mở video", self.open_selected),
+                              ("Sao chép đường dẫn", self.copy_path), ("Thử lại", self.retry_selected),
+                              ("Xoá khỏi lịch sử", self.delete_selected)):
+            self.menu.add_command(label=text, command=command)
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.refresh()
+
+    def close(self):
+        self.app.history_window = None
+        self.destroy()
+
+    def refresh(self):
+        keep = self.tree.selection()
+        self.tree.delete(*self.tree.get_children())
+        for i in reversed(range(len(self.app.history))):
+            e = self.app.history[i]
+            srcs, outs = e["srcs"], e["outs"]
+            files = srcs[0] if len(srcs) == 1 else f"{len(srcs)} file"
+            if outs:
+                files += " → " + (Path(outs[0]).name if len(outs) == 1 else f"{len(outs)} file")
+            result = {"ok": size_text(e["size_in"], e["size_out"]), "err": "Lỗi", "cancel": "Đã huỷ"}[e["status"]]
+            tags = ("err",) if e["status"] == "err" else (
+                ("missing",) if outs and not Path(outs[0]).exists() else ())
+            self.tree.insert("", "end", iid=str(i), tags=tags, values=(
+                self.ICONS[e["status"]], datetime.fromtimestamp(e["t"]).strftime("%d/%m %H:%M"), e["kind"],
+                files, result, f"{e['engine']} · {fmt_time(round(e['secs']))}" if e["engine"] else
+                fmt_time(round(e["secs"]))))
+        self.tree.selection_set([i for i in keep if i in self.tree.get_children()])
+        self.show_info()
+
+    def entry(self):
+        sel = self.tree.selection()
+        return self.app.history[int(sel[0])] if sel else None
+
+    def show_info(self):
+        e = self.entry()
+        if e is None:
+            return
+        if e["status"] == "ok" and e["outs"]:
+            gone = "" if Path(e["outs"][0]).exists() else "  (file đã bị di chuyển hoặc xoá)"
+            self.info.set(e["outs"][0] + gone)
+        else:
+            self.info.set(e["detail"] or "Đã huỷ.")
+
+    def popup(self, event):
+        row = self.tree.identify_row(event.y)
+        if row:
+            self.tree.selection_set([row])
+            self.menu.tk_popup(event.x_root, event.y_root)
+
+    def reveal_selected(self):
+        e = self.entry()
+        if e is None:
+            return
+        if e["outs"]:
+            reveal(e["outs"][0])
+        elif e["detail"]:
+            messagebox.showerror("Chi tiết lỗi", e["detail"], parent=self)
+
+    def open_selected(self):
+        e = self.entry()
+        if e and e["outs"] and Path(e["outs"][0]).exists() and os.name == "nt":
+            os.startfile(e["outs"][0])
+        elif e:
+            messagebox.showinfo("Mở video", "Không có file để mở (đã bị di chuyển, xoá hoặc chưa xuất được).",
+                                parent=self)
+
+    def copy_path(self):
+        e = self.entry()
+        if e and e["outs"]:
+            self.clipboard_clear()
+            self.clipboard_append("\n".join(e["outs"]))
+
+    def retry_selected(self):
+        e = self.entry()
+        if e is None:
+            return
+        if e["status"] != "err" or not e.get("retry"):
+            messagebox.showinfo("Thử lại", "Chỉ thử lại được các mục lỗi xảy ra trong lần mở app này.",
+                                parent=self)
+            return
+        self.app.retry(e)
+
+    def delete_selected(self):
+        e = self.entry()
+        if e is not None:
+            self.app.history.remove(e)
+            self.app.history_changed()
+
+    def clear_done(self):
+        self.app.history[:] = [e for e in self.app.history if e["status"] == "err"]
+        self.app.history_changed()
+
+    def clear_all(self):
+        if self.app.history and messagebox.askyesno("Xoá lịch sử", "Xoá toàn bộ lịch sử?", parent=self):
+            self.app.history.clear()
+            self.app.history_changed()
+
+
 class App:
     def __init__(self, root, ffmpeg):
         self.root, self.ffmpeg = root, ffmpeg
@@ -1551,6 +1858,7 @@ class App:
         w, h = min(int(960 * k), sw - 40), min(int(760 * k), sh - 90)
         root.geometry(f"{w}x{h}+{(sw - w) // 2}+{max(0, (sh - h) // 2 - 20)}")
         root.minsize(min(int(800 * k), w), min(int(540 * k), h))
+        self.ui = self.built_ui = load_settings()["ui"]
         self.theme()
         self.icon = tk.PhotoImage(width=32, height=32)  # biểu tượng nút phát
         self.icon.put("#2563eb", to=(0, 0, 32, 32))
@@ -1560,17 +1868,19 @@ class App:
             root.iconbitmap(default=str(resource("icon.ico")))
         except tk.TclError:
             root.iconphoto(True, self.icon)
-        self.last_folder = None
+        self.last_folder = self.last_out = None
+        self.history, self.history_window, self.card_names = load_history(), None, {}
         root.protocol("WM_DELETE_WINDOW", self.close)
         main = ttk.Frame(root, padding=10)
         main.pack(fill="both", expand=True)
         bottom = ttk.Frame(main)  # đóng gói trước để nút Bắt đầu luôn hiện, kể cả màn nhỏ
         bottom.pack(side="bottom", fill="x")
 
-        self.book = book = Pages(main)
+        self.book = book = TopTabs(main) if self.ui == "classic" else Pages(main)
         book.pack(fill="both", expand=True)
-        ttk.Label(book.side, text=f"{APP_NAME} v{VERSION}\n{AUTHOR}", style="Foot.TLabel",
-                  justify="left").pack(side="bottom", anchor="w", padx=8)
+        if self.ui == "modern":
+            ttk.Label(book.side, text=f"{APP_NAME} v{VERSION}\n{AUTHOR}", style="Foot.TLabel",
+                      justify="left").pack(side="bottom", anchor="w", padx=8)
         self.box = FileBox(self, book.top)  # danh sách file dùng chung cho mọi chức năng
         self.box.pack(fill="both", expand=True)
         book.heading("CHUYỂN ĐỔI")
@@ -1688,14 +1998,26 @@ class App:
         f.mode.box.bind("<<ComboboxSelected>>", lambda e: self.fix_mode())
         self.fix_mode()
         mk = Tab(self, book, " Chữ & logo ", "mark",
-                 "Chèn giờ quay (đọc từ tên file, chạy theo video), chữ tuỳ ý hoặc logo lên video. "
-                 "Tên file không có giờ quay thì lấy từ giờ sửa file.")
+                 "Chèn giờ quay (đọc từ tên file hoặc tự nhập, chạy theo video), chữ tuỳ ý hoặc logo lên video. "
+                 "Tên file không có giờ quay thì lấy từ giờ sửa file. Tự nhập: giờ bạn gõ là giờ ở "
+                 "khung hình đầu tiên của video.")
         mk.use_time = tk.BooleanVar(value=True)
         ttk.Checkbutton(mk.options, variable=mk.use_time, text="Hiện giờ quay").pack(
             side="left", padx=(0, 12))
         mk.time_pos = mk.combo("Vị trí", POSITIONS)
         mk.time_pos.set("Dưới trái")
         mk.time_fmt = mk.combo("Dạng", list(TIME_FORMATS))
+        mk.time_src = mk.combo("Giờ lấy từ", TIME_SOURCES, width=19)
+        mk.new_row()  # hàng tự nhập ngày giờ (chỉ hiện khi chọn "Tự nhập")
+        now = datetime.now()
+        mk.t_parts = []
+        for label, value, width in (("Ngày", now.day, 3), ("/", now.month, 3), ("/", now.year, 5),
+                                    ("  Giờ", now.hour, 3), (":", now.minute, 3), (":", now.second, 3)):
+            mk.t_parts.append(mk.entry(label, f"{value:02d}" if width < 5 else str(value),
+                                       width=width, gap=3))
+        mk.chain = tk.BooleanVar(value=True)
+        ttk.Checkbutton(mk.options, variable=mk.chain,
+                        text="Các file nối tiếp nhau").pack(side="left", padx=(14, 0))
         mk.new_row()
         mk.use_text = tk.BooleanVar()
         ttk.Checkbutton(mk.options, variable=mk.use_text, text="Chèn chữ").pack(
@@ -1718,7 +2040,7 @@ class App:
         mk.logo_size.set("10%")
         mk.logo_alpha = mk.combo("Độ đậm", LOGO_ALPHAS)
         self.mark_tab = mk
-        for var in (mk.use_time, mk.use_text, mk.use_logo):
+        for var in (mk.use_time, mk.use_text, mk.use_logo, mk.time_src):
             var.trace_add("write", lambda *a: self.mark_mode())
         self.mark_mode()
         mz = Tab(self, book, " Che vùng ", "mask",
@@ -1745,10 +2067,16 @@ class App:
         book.select(min(settings["tab"], len(self.tabs) - 1))
         out = ttk.Frame(bottom)
         out.pack(fill="x", pady=(10, 0))
-        ttk.Label(out, text="Lưu vào (để trống: cùng thư mục file gốc)").pack(side="left")
         self.folder = tk.StringVar(value=settings["folder"])
-        ttk.Entry(out, textvariable=self.folder).pack(side="left", fill="x", expand=True, padx=8)
-        ttk.Button(out, text="Chọn thư mục…", command=self.pick_folder).pack(side="left")
+        if self.ui == "modern":
+            ttk.Label(out, text="Lưu vào (để trống: cùng thư mục file gốc)").pack(side="left")
+            ttk.Entry(out, textvariable=self.folder).pack(side="left", fill="x", expand=True, padx=8)
+            ttk.Button(out, text="Chọn thư mục…", command=self.pick_folder).pack(side="left")
+        else:
+            ttk.Button(out, text="Thư mục lưu…", command=self.pick_folder).pack(side="left")
+            ttk.Entry(out, textvariable=self.folder).pack(side="left", fill="x", expand=True,
+                                                          padx=(8, 0))
+            ttk.Label(bottom, text="Để trống: lưu cùng chỗ với file gốc").pack(anchor="w", pady=(4, 0))
         line = ttk.Frame(bottom)
         line.pack(fill="x", pady=(8, 0))
         self.use_gpu, self.encoders = tk.BooleanVar(value=settings["gpu"]), []
@@ -1756,9 +2084,11 @@ class App:
         self.gpu_box = ttk.Checkbutton(line, variable=self.use_gpu, command=self.save,
                                        textvariable=self.gpu_note, state="disabled")
         self.gpu_box.pack(side="left")
-        threading.Thread(target=lambda: self.events.put(("gpu", detect_gpus(ffmpeg))),
-                         daemon=True).start()
-        ttk.Label(line, text="Chất lượng").pack(side="left", padx=(18, 6))
+        threading.Thread(target=self.detect_cards, args=(ffmpeg,), daemon=True).start()
+        if self.ui == "classic":  # kiểu cũ: GPU một dòng, chất lượng một dòng
+            line = ttk.Frame(bottom)
+            line.pack(fill="x", pady=(6, 0))
+        ttk.Label(line, text="Chất lượng").pack(side="left", padx=(0 if self.ui == "classic" else 18, 6))
         self.quality = tk.StringVar(value=settings["quality"])
         box = ttk.Combobox(line, textvariable=self.quality, values=list(QUALITY), width=15,
                            state="readonly")
@@ -1782,9 +2112,14 @@ class App:
         self.more = tk.Menu(more, tearoff=False)
         self.more.add_command(label="", command=self.sendto)
         self.more.add_command(label="Giới thiệu", command=self.about)
+        self.more.add_separator()
+        for ui, name in (("modern", "Hiện đại"), ("classic", "Cổ điển")):
+            self.more.add_command(label=f"Giao diện: {name}" + (" ✓" if ui == self.ui else ""),
+                                  command=lambda u=ui: self.set_ui(u))
         more["menu"] = self.more
         more.pack(side="right")
         self.sendto_text()
+        ttk.Button(row, text="Lịch sử", command=self.show_history).pack(side="right", padx=(0, 6))
         self.opener = ttk.Button(row, text="Mở thư mục", command=self.open_folder,
                                  state="disabled")
         self.opener.pack(side="right", padx=6)
@@ -1792,12 +2127,61 @@ class App:
         self.go = ttk.Button(row, text="▶  Bắt đầu", style="Go.TButton", command=self.start)
         self.go.pack(side="right", padx=(0, 8))
         self.status = tk.StringVar(value="Sẵn sàng")
-        ttk.Label(row, textvariable=self.status, wraplength=500, justify="left").pack(
-            side="left", fill="x", expand=True)
+        if self.ui == "modern":
+            ttk.Label(row, textvariable=self.status, wraplength=500, justify="left").pack(
+                side="left", fill="x", expand=True)
+        else:
+            ttk.Label(bottom, textvariable=self.status, wraplength=800, justify="left").pack(
+                anchor="w", before=row)
+            ttk.Label(bottom, text=f"{APP_NAME} v{VERSION} · {AUTHOR}", style="Foot.TLabel").pack(
+                anchor="w", pady=(6, 0))
         self.poll()
 
+    def theme_classic(self):
+        """Giao diện cổ điển: màu hệ thống Windows, chữ to hơn một chút."""
+        for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont"):
+            font.nametofont(name).configure(family=UI_FONT, size=11)
+        style = ttk.Style()
+        for name in ("vista", "xpnative", "default"):
+            if name in style.theme_names():
+                style.theme_use(name)
+                break
+        style.configure("Hint.TLabel", foreground=MUTED)
+        style.configure("Foot.TLabel", foreground=MUTED)
+        style.configure("Go.TButton", font=(UI_FONT, 12, "bold"), padding=(18, 6))
+        style.configure("Treeview", rowheight=int(26 * max(1.0, self.root.winfo_fpixels("1i") / 96)))
+        style.configure("Treeview.Heading", font=(UI_FONT, 10, "bold"))
+        style.configure("TNotebook.Tab", padding=(8, 4))
+
+    def set_ui(self, ui):
+        """Lưu kiểu giao diện; áp dụng sau khi khởi động lại app."""
+        self.ui = ui
+        self.save()
+        if ui == self.built_ui:
+            return
+        if messagebox.askyesno("Giao diện", "Đổi giao diện cần khởi động lại app. Khởi động lại ngay?\n"
+                               "(Việc đang chạy sẽ bị huỷ; danh sách file được mở lại.)"):
+            self.restart()
+        else:
+            messagebox.showinfo("Giao diện", "Giao diện mới sẽ áp dụng ở lần mở app sau.")
+
+    def restart(self):
+        files = [str(f) for f in self.box.files[:100]]
+        frozen = getattr(sys, "frozen", False)
+        cmd = [sys.executable] + ([] if frozen else [str(Path(__file__).resolve())]) + files
+        try:
+            subprocess.Popen(cmd, env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"),
+                             close_fds=True)
+        except OSError as e:
+            messagebox.showerror("Giao diện", f"Không tự mở lại được ({e}). Hãy đóng và mở lại app.")
+            return
+        self.close()
+
     def theme(self):
-        """Giao diện phẳng, sáng, một màu nhấn xanh."""
+        """Giao diện phẳng, sáng, một màu nhấn xanh (hoặc cổ điển nếu người dùng chọn)."""
+        if self.ui == "classic":
+            self.theme_classic()
+            return
         root = self.root
         for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont"):
             font.nametofont(name).configure(family=UI_FONT, size=10)
@@ -1864,7 +2248,9 @@ class App:
     def mark_mode(self):
         t, hidden = self.mark_tab, []
         if not t.use_time.get():
-            hidden += self.g(t.time_pos, t.time_fmt)
+            hidden += self.g(t.time_pos, t.time_fmt, t.time_src) + [t.rows[1]]
+        elif t.time_src.get() != TIME_SOURCES[1]:
+            hidden += [t.rows[1]]  # chỉ hiện ô gõ ngày giờ khi chọn "Tự nhập"
         if not t.use_text.get():
             hidden += self.g(t.text, t.text_pos)
         if not t.use_logo.get():
@@ -1991,7 +2377,8 @@ class App:
         wanted = self.use_gpu.get() if self.encoders else load_settings()["gpu"]
         save_settings({"folder": self.folder.get(), "gpu": wanted,
                        "quality": self.quality.get(), "sound": self.sound.get(),
-                       "parallel": int(self.parallel.get()), "tab": self.book.index("current")})
+                       "parallel": int(self.parallel.get()), "tab": self.book.index("current"),
+                       "ui": self.ui})
 
     def pick_folder(self):
         chosen = filedialog.askdirectory()
@@ -2084,6 +2471,14 @@ class App:
                        text_pos=tab.text_pos.get(), logo=tab.logo.get() if tab.use_logo.get() else "",
                        logo_pos=tab.logo_pos.get(), logo_pct=int(tab.logo_size.get()[:-1]),
                        logo_alpha=int(tab.logo_alpha.get()[:-1]))
+            opt.update(time_manual=tab.time_src.get() == TIME_SOURCES[1], chain=tab.chain.get())
+            if opt["time"] and opt["time_manual"]:
+                try:
+                    opt["manual_start"] = manual_stamp(v.get() for v in tab.t_parts)
+                except (ValueError, OSError) as e:
+                    messagebox.showerror("Sai ngày giờ", "Hãy gõ ngày, tháng, năm, giờ, phút, giây "
+                                         f"là các số hợp lệ ({e}).")
+                    return
             problem = None
             if not (opt["time"] or tab.use_text.get() or tab.use_logo.get()):
                 problem = "Hãy tick ít nhất một mục cần chèn: giờ quay, chữ hoặc logo."
@@ -2131,6 +2526,12 @@ class App:
 
     def work(self, files, opt):
         groups = [files] if opt["kind"] == "merge" else [[f] for f in files]
+        if opt["kind"] == "mark" and opt.get("time_manual") and opt["time"]:
+            at, opt["starts"] = opt["manual_start"], {}  # giờ bắt đầu của từng file theo thứ tự danh sách
+            for f in files:
+                opt["starts"][f] = at
+                if opt["chain"]:
+                    at += probe(self.ffmpeg, f)["dur"]
         self.events.put(("begin", len(groups)))
         with tempfile.TemporaryDirectory() as tmp:
             with ThreadPoolExecutor(max_workers=max(1, min(opt["parallel"], len(groups)))) as pool:
@@ -2143,9 +2544,15 @@ class App:
 
     def job_run(self, jid, group, opt, tmp):
         """Xử lý một việc (một file, hoặc cả nhóm khi ghép). Có thể chạy song song."""
-        used, problem, out, src = set(), None, None, group[0]
+        used, problem, out, src, outs = set(), None, None, group[0], []
         if self.cancelled:
             return "skip", "", used
+        began, size_in = time.monotonic(), 0
+        for f in group:
+            try:
+                size_in += f.stat().st_size
+            except OSError:
+                pass
         self.mark(group, "Đang xử lý…")
         try:
             steps = self.prepare(group, opt, tmp)
@@ -2155,13 +2562,28 @@ class App:
                 ok, name, detail = self.encode(cmd, out, total, opt["encoders"], jid)
                 if not ok:
                     out.unlink(missing_ok=True)
-                    problem = detail or "FFmpeg báo lỗi không rõ nguyên nhân."
+                    problem = explain_error(detail)
                     break
                 used.add(name)
-                self.last_folder = out.parent
+                outs.append(out)
+                self.last_folder, self.last_out = out.parent, out
         except (OSError, ValueError) as e:
             problem = str(e)
         self.events.put(("jobend", jid))
+        status = "cancel" if self.cancelled else "ok" if problem is None else "err"
+        size_out = 0
+        for o in outs:
+            try:
+                size_out += o.stat().st_size
+            except OSError:
+                pass
+        self.events.put(("history", {
+            "t": time.time(), "status": status, "detail": problem or "", "srcs": [f.name for f in group],
+            "kind": "Nhiều camera" if opt.get("grid") else KIND_NAMES.get(opt["kind"], opt["kind"]),
+            "outs": [str(o) for o in outs] if status == "ok" else [], "size_in": size_in,
+            "size_out": size_out if status == "ok" else 0, "secs": time.monotonic() - began,
+            "engine": ", ".join(sorted(self.card_label(n) for n in used)),
+            "retry": (self.active, list(group), opt) if status == "err" else None}))
         if self.cancelled:
             self.mark(group, "Đã huỷ")
             return "cancel", "", used
@@ -2169,8 +2591,12 @@ class App:
             note = ""
             if opt["kind"] == "shrink":  # cho biết video còn lại bao lâu
                 note = f" · còn {fmt_time(round(probe(self.ffmpeg, out)['dur']))}"
+            for f in group:
+                self.box.outputs[f] = outs[0]
+                self.box.errors.pop(f, None)
             self.mark(group, "Xong ✓" + note)
             return "ok", "", used
+        self.box.errors[src] = problem
         self.mark(group, "Lỗi ✗")
         return "err", f"{src.name}: {problem}", used
 
@@ -2179,12 +2605,12 @@ class App:
         name, code, detail = "CPU", 1, ""
         part = out.with_name(f"{out.stem}.part{out.suffix}")
         part.unlink(missing_ok=True)
-        cmd = cmd[:-1] + [str(part)]
+        cmd = with_probe(cmd[:-1] + [str(part)])
         with self.lock:
             self.tmps.add(part)
         try:
             for name, attempt in plan(cmd, encoders):
-                self.events.put(("engine", name))
+                self.events.put(("engine", self.card_label(name)))
                 self.events.put(("progress", (jid, 0)))
                 code, detail = self.run(attempt, total, jid)
                 if code == 0 or self.cancelled:
@@ -2255,7 +2681,7 @@ class App:
                 raise ValueError("Không đọc được video.")
             out = output_path(folder, src.stem + "_chu", "mp4")
             cmd = mark_cmd(self.ffmpeg, src, out, infos[0], opt, tempfile.mkdtemp(dir=tmp),
-                           shot_start(src, infos[0]["dur"]), q)
+                           opt["starts"][src] if opt.get("starts") else shot_start(src, infos[0]["dur"]), q)
             return [(cmd, out, infos[0]["dur"])]
         if kind == "mask":
             if not infos[0]["video"] or not infos[0]["dur"]:
@@ -2353,13 +2779,15 @@ class App:
                 self.status.set(data)
             elif kind == "gpu":
                 self.encoders = data
-                names = ", ".join(GPUS[e][0] for e in data)
+                names = ", ".join(self.card_label(GPUS[e][0]) for e in data)
                 self.gpu_note.set(f"Dùng GPU ({names})" if data
                                   else "Không có GPU phù hợp, dùng CPU")
                 if data:
                     self.gpu_box.config(state="normal")
                 else:
                     self.use_gpu.set(False)
+            elif kind == "history":
+                self.add_history(data)
             elif kind == "begin":
                 self.njobs, self.finished, self.pct, self.began = data, 0, {}, time.monotonic()
             elif kind == "engine":
@@ -2398,7 +2826,7 @@ class App:
                     self.opener.config(state="normal")
                 self.progress["value"] = 100 if done == total else 0
                 self.status.set(("Đã huỷ. " if self.cancelled else "") + f"Xong {done}/{total}."
-                                + (f" Đã xử lý bằng: {', '.join(sorted(used))}." if used else ""))
+                                + (f" Đã xử lý bằng: {', '.join(sorted(self.card_label(u) for u in used))}." if used else ""))
                 if self.sound.get() and not self.cancelled:
                     self.beep(bool(errors))
                 if errors:
@@ -2406,8 +2834,46 @@ class App:
         self.root.after(100, self.poll)
 
     def open_folder(self):
-        if os.name == "nt":
+        if self.last_out:
+            reveal(self.last_out)
+        elif os.name == "nt" and self.last_folder:
             os.startfile(self.last_folder)
+
+    def detect_cards(self, ffmpeg):
+        self.card_names = gpu_names()  # tên card đầy đủ, ví dụ "NVIDIA GeForce RTX 3050"
+        self.events.put(("gpu", detect_gpus(ffmpeg)))
+
+    def card_label(self, vendor):
+        return self.card_names.get(vendor, vendor)
+
+    def add_history(self, entry):
+        self.history.append(entry)
+        del self.history[:-HISTORY_MAX]  # đầy thì bỏ mục cũ nhất
+        self.history_changed()
+
+    def history_changed(self):
+        save_history(self.history)
+        if self.history_window is not None:
+            self.history_window.refresh()
+
+    def show_history(self):
+        if self.history_window is not None:
+            self.history_window.lift()
+            return
+        self.history_window = HistoryWindow(self)
+
+    def retry(self, entry):
+        tab, files, opt = entry["retry"]
+        if str(self.go.cget("state")) == "disabled":
+            messagebox.showinfo("Đang bận", "Hãy đợi việc đang chạy xong rồi thử lại.")
+            return
+        files = [f for f in files if f.exists()]
+        if not files:
+            messagebox.showinfo("Thử lại", "File gốc không còn nên không thử lại được.")
+            return
+        self.active, self.cancelled = tab, False
+        self.go.config(state="disabled")
+        threading.Thread(target=self.work, args=(files, opt), daemon=True).start()
 
     def cancel(self):
         self.cancelled = True

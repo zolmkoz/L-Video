@@ -1,8 +1,25 @@
-# Lò Video v1.6
+# Lò Video v1.9
 
 **Lò Video** là ứng dụng giao diện đồ họa (Tkinter) viết bằng Python, sử dụng **FFmpeg** để chuyển đổi, cắt/chia, ghép, đổi khung hình và nén âm thanh/video **hoàn toàn offline trên máy tính**. Ứng dụng hỗ trợ tăng tốc phần cứng (GPU) với cơ chế tự động rơi về CPU khi cần, hiển thị tiến độ và thời gian còn lại (ETA), tự động đặt tên file đầu ra để không ghi đè file cũ và lưu cấu hình người dùng tại `~/.lo_video.json`.
 
 ---
+
+## Có gì mới trong v1.9
+
+* **Chữ & logo → Hiện giờ quay** có thêm ô **Giờ lấy từ**: *Tên file (mặc định, như cũ)* hoặc *Tự nhập*. Chọn *Tự nhập* thì hiện hàng gõ **ngày / tháng / năm / giờ / phút / giây** (điền sẵn giờ hiện tại); đó là giờ ở khung hình đầu tiên, đồng hồ chạy theo video. Tick **Các file nối tiếp nhau** (mặc định bật): với nhiều file được tick, file sau bắt đầu ngay sau khi file trước kết thúc, theo thứ tự trong danh sách; bỏ tick thì mọi file đều bắt đầu từ giờ đã gõ.
+
+## Có gì mới trong v1.8
+
+* **Lịch sử xuất file** (nút **Lịch sử** ở hàng nút dưới cùng): 50 lần gần nhất, mới nhất ở trên; đầy thì tự bỏ mục cũ nhất, lưu qua các lần mở app (`~/.lo_video_history.json`). Mỗi dòng gồm kết quả (✓ / ✗ / ⏹), giờ, chức năng, file gốc → file ra, dung lượng trước → sau, card đã dùng và thời gian xử lý.
+* **Bấm đúp** một dòng: mở thư mục và chọn sẵn file đã xuất (dòng lỗi thì xem chi tiết). **Chuột phải:** Hiện trong thư mục, Mở video, Sao chép đường dẫn, Thử lại, Xoá khỏi lịch sử. File đã bị di chuyển hoặc xoá thì dòng chuyển xám, vẫn mở được thư mục chứa nó. Nút **Xoá mục đã hoàn tất** (giữ lại mục lỗi) và **Xoá hết**.
+* **Cột Trạng thái** trong danh sách bấm được: **Xong ✓** nhảy tới file đã xuất, **Lỗi ✗** hiện chi tiết lỗi. Nút **Mở thư mục** cũng chọn sẵn file vừa xuất.
+* **Tên card đồ hoạ đầy đủ** (ví dụ *NVIDIA GeForce RTX 3050*) hiện ở ô tick GPU, ở dòng trạng thái và trong lịch sử.
+
+## Có gì mới trong v1.7
+
+* **Hai kiểu giao diện, tự chọn:** *Hiện đại* (thanh chức năng bên trái, màu phẳng) và *Cổ điển* (hàng tab ngang phía trên, màu hệ thống Windows, bố cục vùng dưới như bản đầu). Đổi trong nút **Thêm ▾ → Giao diện**; app hỏi khởi động lại và mở lại đúng danh sách file. Tính năng hai kiểu giống hệt nhau, kể cả danh sách file dùng chung có ô tick.
+* **Sửa lỗi video camera HEVC báo `PPS id out of range` / `dimensions not set` / `Could not write header`:** FFmpeg mặc định chỉ dò 5 MB hoặc 5 giây đầu file để tìm thông tin mã hoá; video camera chỉ có thông tin này ở nhóm khung hình kế tiếp nên thất bại. App giờ dò sâu hơn (100 MB) ở mọi tác vụ và khi đọc thông tin file.
+* Thông báo lỗi dễ hiểu hơn cho các lỗi hay gặp (thiếu thông tin mã hoá, MP4 mất phần cuối, file hỏng, đầy ổ đĩa, không ghi được), kèm chi tiết kỹ thuật để tra cứu.
 
 ## Có gì mới trong v1.6 (bố trí lại giao diện)
 
