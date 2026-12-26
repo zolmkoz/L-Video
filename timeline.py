@@ -6,7 +6,9 @@ hình, phát thử rồi xuất thành một video. File này độc lập với
 vào qua đối tượng `tools`.
 """
 import base64
+import collections
 import json
+import math
 import os
 import queue
 import subprocess
@@ -16,7 +18,7 @@ import threading
 import tkinter as tk
 from dataclasses import dataclass, replace
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox
 
 import mpvplayer  # bộ phát nhúng libmpv (dùng được khi có libmpv-2.dll)
 
@@ -27,7 +29,19 @@ SIDES = ["Giữ nguyên", "1080p", "720p", "480p"]
 PROJECT_EXT = ".lovproj"
 PROXY_Q = {"crf": 30, "preset": "ultrafast", "vabr": "96k"}  # bản phát thử: nhẹ và nhanh
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-FONT = ("Segoe UI", 9)
+FONT, FONT_B, FONT_BIG = ("Segoe UI", 9), ("Segoe UI", 9, "bold"), ("Segoe UI", 12, "bold")
+
+# Bảng màu giao diện tối (tham khảo CapCut)
+BG, PANEL, PANEL2, EDGE = "#141414", "#1c1c1c", "#262626", "#343434"
+TEXT, MUTED, ACCENT, ACCENT_D, HOVER = "#e9e9e9", "#8d8d8d", "#2de2e6", "#0e6f73", "#333333"
+CLIP_BG, RULER_BG, TRACK_BAND, CANVAS_BG = "#0f5f63", "#1b1b1b", "#171717", "#121212"
+
+MIN_PPS, MAX_PPS = 0.005, 800.0  # điểm ảnh trên giây: 0,005 vẫn vừa video 24 giờ trong một màn hình
+LAZY_THUMB_LIMIT = 1200.0  # file dài hơn (giây) thì ảnh thu nhỏ trích theo nhu cầu, chỉ ô đang thấy
+TICK_STEPS = (0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200,
+              14400, 21600, 43200, 86400)
+GRAINS = (0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400, 43200, 86400)
+LIVE_PROXY_SECONDS = 180  # bản dựng thử của timeline dài chỉ lấy từng này giây tính từ đầu đọc
 
 
 def fmt(t):
@@ -39,6 +53,20 @@ def fmt(t):
     minutes, seconds = divmod(rest, 60)
     base = f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
     return f"{base}.{tenth}"
+
+
+def parse_time(text):
+    """'1:23:45', '83:45', '5025.5', '1:02:03,5' → giây; None nếu không hiểu."""
+    text = text.strip().replace(",", ".")
+    if not text:
+        return None
+    try:
+        total = 0.0
+        for part in text.split(":"):
+            total = total * 60 + float(part)
+    except ValueError:
+        return None
+    return total if total >= 0 else None
 
 
 # ------------------------------------------------------------------ dữ liệu
@@ -192,6 +220,21 @@ def merged(clips):
     return out
 
 
+def window_clips(clips, t0, length):
+    """Cắt timeline lấy khoảng [t0, t0 + length): các clip được cắt lại cho vừa khoảng đó.
+    Dùng để dựng bản xem thử của timeline rất dài mà không phải dựng cả nhiều giờ."""
+    out, at, end = [], 0.0, t0 + length
+    for c in clips:
+        a, b = at, at + c.dur
+        at = b
+        if b <= t0 or a >= end:
+            continue
+        lo, hi = max(a, t0), min(b, end)
+        if hi - lo >= 0.02:
+            out.append(replace(c, src_in=c.src_in + (lo - a), src_out=c.src_in + (hi - a)))
+    return out
+
+
 def canvas_size(shape, side, first):
     """Khung hình ra (rộng, cao), luôn là số chẵn."""
     short = None if side == SIDES[0] else int(side[:-1])
@@ -246,24 +289,175 @@ def open_file(path):
         subprocess.Popen(["xdg-open", str(path)])
 
 
+# ------------------------------------------------------------------ widget giao diện tối
+
+
+def flat_button(parent, text, command, accent=False, padx=10, pady=4):
+    """Nút phẳng, đổi màu khi rê chuột; accent=True là nút chính màu xanh ngọc."""
+    base, fg = (ACCENT, "#00181a") if accent else (PANEL2, TEXT)
+    over = "#7af3f5" if accent else HOVER
+    button = tk.Button(parent, text=text, command=command, bg=base, fg=fg, activebackground=over,
+                       activeforeground=fg, disabledforeground="#5a5a5a", relief="flat", bd=0,
+                       highlightthickness=0, padx=padx, pady=pady, cursor="hand2",
+                       font=FONT_B if accent else FONT)
+    button.bind("<Enter>", lambda e: button.config(bg=over) if str(button["state"]) == "normal" else None)
+    button.bind("<Leave>", lambda e: button.config(bg=base))
+    return button
+
+
+class Choice:
+    """Ô chọn dạng danh sách thả xuống, phẳng (thay Combobox để hợp giao diện tối)."""
+
+    def __init__(self, parent, values, command=None, width=16):
+        self.values, self.command = list(values), command
+        self.var = tk.StringVar(value=self.values[0])
+        self.widget = tk.Menubutton(parent, bg=PANEL2, fg=TEXT, activebackground=HOVER,
+                                    activeforeground=TEXT, disabledforeground="#5a5a5a", relief="flat",
+                                    bd=0, highlightthickness=1, highlightbackground=EDGE,
+                                    highlightcolor=ACCENT, anchor="w", padx=8, pady=3, font=FONT,
+                                    width=width, cursor="hand2")
+        menu = tk.Menu(self.widget, tearoff=0, bg=PANEL2, fg=TEXT, activebackground=ACCENT_D,
+                       activeforeground="white", bd=0, relief="flat", font=FONT)
+        for value in self.values:
+            menu.add_command(label=value, command=lambda v=value: self.pick(v))
+        self.widget.config(menu=menu)
+        self.var.trace_add("write", lambda *a: self.show())
+        self.show()
+
+    def show(self):
+        self.widget.config(text=f"{self.var.get()}  ▾")
+
+    def get(self):
+        return self.var.get()
+
+    def set(self, value):
+        self.var.set(value)
+
+    def pick(self, value):
+        self.var.set(value)
+        if self.command:
+            self.command()
+
+    def grid(self, **kw):
+        self.widget.grid(**kw)
+
+    def pack(self, **kw):
+        self.widget.pack(**kw)
+
+    def config(self, **kw):
+        self.widget.config(**kw)
+
+
+class Slider(tk.Canvas):
+    """Thanh trượt phẳng. command(giá trị) được gọi khi kéo; set() không gọi command."""
+
+    PAD = 8
+
+    def __init__(self, parent, lo, hi, command=None, width=100, height=18):
+        super().__init__(parent, width=width, height=height, bg=parent["bg"], highlightthickness=0,
+                         cursor="hand2")
+        self.lo, self.hi, self.command, self.value = lo, hi, command, lo
+        self.bind("<Configure>", lambda e: self.draw())
+        self.bind("<ButtonPress-1>", self.drag)
+        self.bind("<B1-Motion>", self.drag)
+        self.draw()
+
+    def get(self):
+        return self.value
+
+    def set(self, value):
+        self.value = min(max(value, self.lo), self.hi)
+        self.draw()
+
+    def draw(self):
+        self.delete("all")
+        w, h = max(self.winfo_width(), 30), max(self.winfo_height(), 10)
+        x = self.PAD + (self.value - self.lo) / ((self.hi - self.lo) or 1) * (w - 2 * self.PAD)
+        self.create_line(self.PAD, h / 2, w - self.PAD, h / 2, fill=EDGE, width=3)
+        self.create_line(self.PAD, h / 2, x, h / 2, fill=ACCENT, width=3)
+        self.create_oval(x - 6, h / 2 - 6, x + 6, h / 2 + 6, fill="white", outline="")
+
+    def drag(self, e):
+        w = max(self.winfo_width(), 30)
+        frac = min(max((e.x - self.PAD) / ((w - 2 * self.PAD) or 1), 0.0), 1.0)
+        self.value = self.lo + frac * (self.hi - self.lo)
+        self.draw()
+        if self.command:
+            self.command(self.value)
+
+
+class DarkScroll(tk.Canvas):
+    """Thanh cuộn ngang mảnh. command nhận ('moveto', phần) giống xview của Canvas."""
+
+    def __init__(self, parent, command, height=12):
+        super().__init__(parent, height=height, bg=PANEL2, highlightthickness=0, cursor="hand2")
+        self.command, self.first, self.last, self.grab = command, 0.0, 1.0, 0
+        self.bind("<Configure>", lambda e: self.draw())
+        self.bind("<ButtonPress-1>", self.press)
+        self.bind("<B1-Motion>", self.move)
+
+    def set(self, first, last):
+        self.first, self.last = float(first), float(last)
+        self.draw()
+
+    def thumb(self):
+        w = max(self.winfo_width(), 1)
+        x0 = self.first * w
+        return x0, max(self.last * w, x0 + 24)
+
+    def draw(self):
+        self.delete("all")
+        x0, x1 = self.thumb()
+        h = int(self["height"])
+        self.create_rectangle(x0, 2, x1, h - 2, fill="#4d4d4d", outline="")
+
+    def press(self, e):
+        x0, x1 = self.thumb()
+        self.grab = e.x - x0 if x0 <= e.x <= x1 else (x1 - x0) / 2
+        self.move(e)
+
+    def move(self, e):
+        w = max(self.winfo_width(), 1)
+        span = self.last - self.first
+        self.command("moveto", min(max((e.x - self.grab) / w, 0.0), max(1.0 - span, 0.0)))
+
+
 # ------------------------------------------------------------------ ảnh thu nhỏ
 
 
 class Thumbs:
-    """Ảnh thu nhỏ của từng file nguồn: trích một lần cho mỗi file ở luồng riêng, chỉ giải mã các
-    khung then chốt nên rất nhanh. Chỉ dùng từ luồng chính, trừ hàm loop()."""
+    """Ảnh thu nhỏ của các file nguồn.
+    - File tới 20 phút: trích một lần cả bộ ở luồng riêng, chỉ giải mã khung then chốt nên nhanh.
+    - File dài hơn (video nhiều giờ, kể cả hơn 24 giờ): trích theo nhu cầu, chỉ những ô đang nhìn
+      thấy, mỗi ô một lần tua nhanh; ô nào cuộn ra khỏi màn hình thì bỏ.
+    Chỉ dùng từ luồng chính, trừ loop() và lazy_loop()."""
 
     def __init__(self, tools, work, post, height):
         self.tools, self.work, self.post, self.h = tools, Path(work), post, height
-        self.sets, self.images = {}, {}  # path -> (bước giây, [file ảnh]); (path, số thứ tự) -> ảnh
+        self.sets, self.images = {}, {}  # file ngắn: path -> (bước giây, [file ảnh]); (path, số) -> ảnh
         self.asked, self.jobs, self.stop, self.proc = set(), queue.Queue(), False, None
+        self.lazy_paths, self.durations = set(), {}
+        self.tile_w = int(height * 16 / 9)
+        self.tiles = collections.OrderedDict()  # file dài: (path, độ mịn, số thứ tự) -> ảnh
+        self.seen, self.want, self.visible, self.inflight, self.failed = set(), [], set(), set(), set()
+        self.lazy_evt, self.lock = threading.Event(), threading.Lock()
         threading.Thread(target=self.loop, daemon=True).start()
+        for _ in range(2):
+            threading.Thread(target=self.lazy_loop, daemon=True).start()
 
     def request(self, clip):
+        self.durations[clip.path] = clip.src_dur
+        if clip.src_dur > LAZY_THUMB_LIMIT:
+            self.lazy_paths.add(clip.path)
+            return
         if clip.path not in self.asked:
             self.asked.add(clip.path)
             self.jobs.put(clip)
 
+    def is_lazy(self, path):
+        return path in self.lazy_paths
+
+    # ---- file ngắn: trích cả bộ một lần
     def loop(self):
         while True:
             clip = self.jobs.get()
@@ -292,7 +486,7 @@ class Thumbs:
                 self.post(("thumbs", (clip.path, step, [str(f) for f in files])))
 
     def get(self, path, t):
-        """Ảnh thu nhỏ gần giây t của file nguồn, hoặc None nếu chưa có."""
+        """Ảnh thu nhỏ gần giây t của file ngắn, hoặc None nếu chưa có."""
         got = self.sets.get(path)
         if not got:
             return None
@@ -305,9 +499,80 @@ class Thumbs:
                 self.images[(path, idx)] = None
         return self.images[(path, idx)]
 
+    # ---- file dài: trích từng ô theo nhu cầu
+    def begin_frame(self):
+        self.seen = set()
+
+    def tile(self, path, dur, t, grain):
+        """Ô ảnh ở giây t (làm tròn theo `grain`); chưa có thì xin trích và trả về None."""
+        key = (path, grain, int(min(max(t, 0.0), dur) / grain + 0.5))
+        img = self.tiles.get(key)
+        if img is not None:
+            self.tiles.move_to_end(key)
+        elif key not in self.failed:
+            self.seen.add(key)
+        return img
+
+    def end_frame(self):
+        """Sau mỗi lần vẽ: chốt danh sách ô đang nhìn thấy, ô nào chưa có thì cho luồng nền trích."""
+        with self.lock:
+            self.visible = set(self.seen)
+            self.want = [k for k in self.seen if k not in self.inflight]
+        if self.want:
+            self.lazy_evt.set()
+
+    def lazy_loop(self):
+        while not self.stop:
+            self.lazy_evt.wait()
+            self.lazy_evt.clear()
+            while not self.stop:
+                with self.lock:
+                    key = next((k for k in self.want if k in self.visible and k not in self.inflight), None)
+                    if key is None:
+                        break
+                    self.want.remove(key)
+                    self.inflight.add(key)
+                path, grain, slot = key
+                t = min(slot * grain, max(self.durations.get(path, 0.0) - 1.0, 0.0))
+                out = self.work / f"lz{abs(hash(key)) % 10 ** 9}.png"
+                cmd = [self.tools.ffmpeg, "-hide_banner", "-v", "error", "-ss", f"{t:.2f}",
+                       *self.tools.probe_opts, "-i", str(path), "-frames:v", "1", "-an", "-sn",
+                       "-vf", f"scale=-2:{self.h}", "-y", str(out)]
+                try:
+                    subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, timeout=60, creationflags=NO_WINDOW)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                with self.lock:
+                    self.inflight.discard(key)
+                if not self.stop:
+                    self.post(("tile", (key, str(out) if out.exists() else None)))
+
+    def add_tile(self, key, file):
+        """Nhận một ô vừa trích xong (chạy ở luồng chính). Trả về True nếu có ảnh mới."""
+        img = None
+        if file:
+            try:
+                img = tk.PhotoImage(file=file)
+            except tk.TclError:
+                img = None
+            try:
+                os.remove(file)
+            except OSError:
+                pass
+        if img is None:
+            self.failed.add(key)
+            return False
+        self.tiles[key] = img
+        self.tile_w = img.width()
+        while len(self.tiles) > 800:
+            self.tiles.popitem(last=False)
+        return True
+
     def close(self):
         self.stop = True
         self.jobs.put(None)
+        self.lazy_evt.set()
         if self.proc and self.proc.poll() is None:
             self.proc.kill()
 
@@ -327,11 +592,11 @@ class TimelineWindow(tk.Toplevel):
         self.title("Chỉnh sửa timeline · Lò Video")
         self.k = k = max(1.0, self.winfo_fpixels("1i") / 96.0)
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        w, h = min(int(1120 * k), sw - 40), min(int(760 * k), sh - 90)
+        w, h = min(int(1280 * k), sw - 40), min(int(820 * k), sh - 90)
         self.geometry(f"{w}x{h}+{max((sw - w) // 2, 0)}+{max((sh - h) // 3, 0)}")
-        self.minsize(min(int(900 * k), sw - 40), min(int(600 * k), sh - 90))
-        self.PW = int(min(640 * k, w * 0.46))
-        self.PH = self.PW * 9 // 16
+        self.minsize(min(int(960 * k), sw - 40), min(int(620 * k), sh - 90))
+        self.PW, self.PH = 640, 360  # cỡ khung xem trước, cập nhật theo cửa sổ
+        self.H = int((self.RULER + self.TRACK + 16) * k)
         self.project = Project()
         self.sel, self.t, self.pps, self.dirty, self.file = None, 0.0, 30.0, False, None
         self.q, self.work = queue.Queue(), tempfile.TemporaryDirectory(prefix="lovtl_")
@@ -341,7 +606,7 @@ class TimelineWindow(tk.Toplevel):
         self.pending_redraw, self.pending_seek, self.drawn_lo, self.play_no = None, None, -1, 0
         self.thumbs = Thumbs(tools, self.work.name, self.q.put, int(54 * k))
         self.player, self.playing, self.resume_after, self.stop_at = None, False, False, None
-        self.edl_dirty, self.ph_x, self.tick_job = True, None, None
+        self.edl_dirty, self.ph_x, self.tick_job, self.tick_no = True, None, None, 0
         self.use_mpv = (mpvplayer.find_library() is not None and not getattr(tools, "no_mpv", False)
                         and not os.environ.get("LOV_NO_MPV"))  # LOV_NO_MPV=1: tắt mpv để gỡ lỗi
         self.build()
@@ -357,108 +622,156 @@ class TimelineWindow(tk.Toplevel):
 
     # ---- giao diện
     def build(self):
+        """Bố cục: thanh trên cùng; giữa là khung xem trước rộng + bảng thông tin hẹp (kéo thanh chia
+        để đổi); dưới là timeline với hàng công cụ. Dùng widget tk phẳng để có nền tối."""
         k = self.k
-        body = ttk.Frame(self, padding=10)
-        body.pack(fill="both", expand=True)
-        top = ttk.Frame(body)
-        top.pack(fill="x")
-        left = ttk.Frame(top)
-        left.pack(side="left")
-        holder = tk.Frame(left, width=self.PW, height=self.PH, bg="black")
-        holder.pack()
-        self.view = tk.Canvas(holder, width=self.PW, height=self.PH, bg="black", highlightthickness=0)
-        self.view.place(x=0, y=0)  # dự phòng: khung hình tĩnh khi không có libmpv
+        self.configure(bg=BG)
+        shell = tk.Frame(self, bg=BG)
+        shell.pack(fill="both", expand=True)
+        self.status = tk.StringVar(value="Thêm clip để bắt đầu: bấm ‘+ Thêm clip…’ hoặc ‘Thêm file đã tick’.")
+        tk.Label(shell, textvariable=self.status, bg=BG, fg=MUTED, font=FONT, anchor="w", justify="left",
+                 wraplength=int(1100 * k)).pack(side="bottom", fill="x", padx=10, pady=(3, 5))
+
+        # ---- thanh trên cùng
+        top = tk.Frame(shell, bg=PANEL, height=int(42 * k))
+        top.pack(side="top", fill="x")
+        top.pack_propagate(False)
+        for text, command in (("+ Thêm clip…", self.add_dialog), ("Thêm file đã tick", self.add_ticked)):
+            flat_button(top, text, command).pack(side="left", padx=(8, 0), pady=7)
+        tk.Frame(top, bg=EDGE, width=1).pack(side="left", fill="y", padx=12, pady=10)
+        for text, command in (("Mở dự án…", self.open_project), ("Lưu dự án…", self.save_project)):
+            flat_button(top, text, command).pack(side="left", padx=(0, 6), pady=7)
+        self.export_btn = flat_button(top, "Xuất video…", self.export, accent=True, padx=20)
+        self.export_btn.pack(side="right", padx=10, pady=6)
+
+        # ---- vùng giữa: xem trước (rộng) | thông tin (hẹp); và timeline bên dưới
+        self.vsplit = tk.PanedWindow(shell, orient="vertical", sashwidth=5, sashrelief="flat", bd=0,
+                                     bg=BG, opaqueresize=True)
+        self.vsplit.pack(fill="both", expand=True)
+        self.hsplit = tk.PanedWindow(self.vsplit, orient="horizontal", sashwidth=5, sashrelief="flat",
+                                     bd=0, bg=BG, opaqueresize=True)
+        self.vsplit.add(self.hsplit, minsize=int(280 * k), stretch="always")
+        player = tk.Frame(self.hsplit, bg=PANEL)
+        props = tk.Frame(self.hsplit, bg=PANEL)
+        self.hsplit.add(player, minsize=int(420 * k), stretch="always")
+        self.hsplit.add(props, minsize=int(220 * k), width=int(270 * k), stretch="never")
+
+        # ---- khung xem trước + thanh điều khiển
+        tk.Label(player, text="Trình xem trước", bg=PANEL, fg=MUTED, font=FONT_B, anchor="w").pack(
+            fill="x", padx=12, pady=(8, 4))
+        self.holder = tk.Frame(player, bg="black")
+        self.holder.pack(fill="both", expand=True, padx=12)
+        self.view = tk.Canvas(self.holder, bg="black", highlightthickness=0)  # dự phòng: khung hình tĩnh
+        self.view.place(x=0, y=0, relwidth=1, relheight=1)
         self.mpv_frame = None
         if self.use_mpv:  # mpv vẽ trực tiếp vào khung này
-            self.mpv_frame = tk.Frame(holder, bg="black")
-            self.mpv_frame.place(x=0, y=0, width=self.PW, height=self.PH)
-        self.clock = ttk.Label(left, text="0:00.0 / 0:00.0", font=("Segoe UI", 12, "bold"))
-        self.clock.pack(pady=(6, 0))
-        nudge = ttk.Frame(left)
-        nudge.pack(pady=(4, 0))
-        for text, step in (("|◀", None), ("◀ 1s", -1), ("◀ 0,1", -0.1), ("0,1 ▶", 0.1),
-                           ("1s ▶", 1), ("▶|", "end")):
-            ttk.Button(nudge, text=text, width=7,
-                       command=lambda s=step: self.nudge(s)).pack(side="left", padx=2)
+            self.mpv_frame = tk.Frame(self.holder, bg="black")
+            self.mpv_frame.place(x=0, y=0, relwidth=1, relheight=1)
+        self.holder.bind("<Configure>", self.on_view_resize)
+
+        bar = tk.Frame(player, bg=PANEL)
+        bar.pack(fill="x", padx=12, pady=(8, 2))
+        clock = tk.Frame(bar, bg=PANEL)
+        clock.pack(side="left")
+        self.clock_now = tk.Label(clock, text="0:00.0", bg=PANEL, fg=ACCENT, font=FONT_BIG)
+        self.clock_now.pack(side="left")
+        self.clock_total = tk.Label(clock, text=" / 0:00.0", bg=PANEL, fg=MUTED, font=FONT_BIG)
+        self.clock_total.pack(side="left")
+        right = tk.Frame(bar, bg=PANEL)
+        right.pack(side="right")
+        center = tk.Frame(bar, bg=PANEL)
+        center.pack(side="left", expand=True)
         self.play_btn = self.speed = self.vol = None
+        for text, step in (("|◀", None), ("◀ 1s", -1), ("◀ 0,1", -0.1)):
+            flat_button(center, text, lambda s=step: self.nudge(s), padx=8).pack(side="left", padx=2)
         if self.use_mpv:
-            run = ttk.Frame(left)
-            run.pack(pady=(4, 0))
-            self.play_btn = ttk.Button(run, text="▶ Phát", width=12, command=self.toggle_play)
-            self.play_btn.pack(side="left", padx=2)
-            ttk.Label(run, text="Tốc độ").pack(side="left", padx=(10, 2))
-            self.speed = tk.StringVar(value="1x")
-            self.speed_box = ttk.Combobox(run, textvariable=self.speed, values=["0.5x", "1x", "1.5x", "2x"],
-                                          width=5, state="readonly")
-            self.speed_box.pack(side="left")
-            self.speed_box.bind("<<ComboboxSelected>>", lambda e: (self.apply_speed(), self.focus_set()))
-            ttk.Label(run, text="Âm lượng").pack(side="left", padx=(10, 2))
-            self.vol = ttk.Scale(run, from_=0, to=100, length=int(80 * k), takefocus=False,
-                                 command=self.apply_volume)
+            self.play_btn = flat_button(center, "▶ Phát", self.toggle_play, accent=True, padx=14)
+            self.play_btn.config(width=9)
+            self.play_btn.pack(side="left", padx=6)
+        for text, step in (("0,1 ▶", 0.1), ("1s ▶", 1), ("▶|", "end")):
+            flat_button(center, text, lambda s=step: self.nudge(s), padx=8).pack(side="left", padx=2)
+        tk.Label(right, text="Đi tới", bg=PANEL, fg=MUTED, font=FONT).pack(side="left", padx=(0, 4))
+        self.goto = tk.Entry(right, width=10, bg=PANEL2, fg=TEXT, insertbackground=TEXT, relief="flat",
+                             highlightthickness=1, highlightbackground=EDGE, highlightcolor=ACCENT, font=FONT)
+        self.goto.pack(side="left", padx=(0, 10), ipady=3)
+        self.goto.bind("<Return>", self.goto_time)
+        if self.use_mpv:
+            tk.Label(right, text="Tốc độ", bg=PANEL, fg=MUTED, font=FONT).pack(side="left", padx=(0, 4))
+            self.speed = Choice(right, ["0.5x", "1x", "1.5x", "2x"], command=self.apply_speed, width=5)
+            self.speed.set("1x")
+            self.speed.pack(side="left", padx=(0, 10))
+            tk.Label(right, text="Âm lượng", bg=PANEL, fg=MUTED, font=FONT).pack(side="left", padx=(0, 2))
+            self.vol = Slider(right, 0, 100, command=self.apply_volume, width=int(80 * k))
             self.vol.set(80)
             self.vol.pack(side="left")
         tip = ("Xem trước hiện khung gốc của từng clip; file xuất dùng Khung ra và Lấp khung bạn chọn."
                if self.use_mpv else
                "Mẹo: đặt libmpv-2.dll cạnh app để xem trước chạy trực tiếp có tiếng (xem README).")
-        self.hint = ttk.Label(left, text=tip, wraplength=self.PW, foreground="#6b7280")
-        self.hint.pack(pady=(4, 0))
+        self.hint = tk.Label(player, text=tip, bg=PANEL, fg=MUTED, font=FONT, anchor="w", justify="left",
+                             wraplength=int(760 * k))
+        self.hint.pack(fill="x", padx=12, pady=(0, 8))
 
-        side = ttk.Frame(top)
-        side.pack(side="left", fill="both", expand=True, padx=(14, 0))
-        card = ttk.LabelFrame(side, text="Clip đang chọn", padding=(10, 6))
-        card.pack(fill="x")
+        # ---- bảng thông tin (hẹp)
+        def section(text):
+            tk.Label(props, text=text, bg=PANEL, fg=MUTED, font=FONT_B, anchor="w").pack(
+                fill="x", padx=12, pady=(12, 4))
+        section("CLIP ĐANG CHỌN")
         self.info = tk.StringVar()
-        ttk.Label(card, textvariable=self.info, justify="left", wraplength=int(300 * k)).pack(anchor="w")
-        out = ttk.LabelFrame(side, text="Xuất video", padding=(10, 6))
-        out.pack(fill="x", pady=(8, 0))
-        self.shape = self.combo(out, "Khung ra", SHAPES, 0, 20)
-        self.side = self.combo(out, "Độ phân giải", SIDES, 1, 20)
-        self.fit = self.combo(out, "Lấp khung", self.tools.FIT_MODES, 2, 20)
+        tk.Label(props, textvariable=self.info, bg=PANEL, fg=TEXT, font=FONT, justify="left", anchor="nw",
+                 wraplength=int(240 * k)).pack(fill="x", padx=12)
+        section("XUẤT VIDEO")
+        form = tk.Frame(props, bg=PANEL)
+        form.pack(fill="x", padx=12)
+        form.columnconfigure(1, weight=1)
+        self.shape = self.field(form, "Khung ra", SHAPES, 0)
+        self.side = self.field(form, "Độ phân giải", SIDES, 1)
+        self.fit = self.field(form, "Lấp khung", self.tools.FIT_MODES, 2)
         self.fit.set(self.tools.FIT_MODES[1])
-        for var in (self.shape, self.side, self.fit):
-            var.box.bind("<<ComboboxSelected>>", lambda e: (self.update_info(), self.focus_set()))
-        row = ttk.Frame(out)
-        row.grid(row=3, column=0, columnspan=2, sticky="we", pady=(8, 0))
+        self.proj = tk.StringVar()
+        tk.Label(props, textvariable=self.proj, bg=PANEL, fg=MUTED, font=FONT, anchor="w",
+                 wraplength=int(240 * k), justify="left").pack(fill="x", padx=12, pady=(6, 0))
+        section("XEM THỬ")
         if self.use_mpv:
-            self.play_one = ttk.Button(row, text="▶ Phát clip chọn", command=self.play_selected)
-            self.play_all = ttk.Button(row, text="Dựng bản xem thử", command=lambda: self.play(False))
+            self.play_one = flat_button(props, "▶ Phát clip chọn", self.play_selected)
+            self.play_all = flat_button(props, "Dựng bản xem thử", lambda: self.play(False))
+            first, second = self.play_one, self.play_all
         else:
-            self.play_all = ttk.Button(row, text="▶ Phát thử toàn bộ", command=lambda: self.play(False))
-            self.play_one = ttk.Button(row, text="▶ Phát clip chọn", command=lambda: self.play(True))
-        first, second = (self.play_one, self.play_all) if self.use_mpv else (self.play_all, self.play_one)
-        first.pack(side="left")
-        second.pack(side="left", padx=6)
-        self.export_btn = ttk.Button(out, text="Xuất video…", command=self.export)
-        self.export_btn.grid(row=4, column=0, columnspan=2, sticky="we", pady=(8, 0))
-        proj = ttk.Frame(side)
-        proj.pack(fill="x", pady=(8, 0))
-        ttk.Button(proj, text="Mở dự án…", command=self.open_project).pack(side="left")
-        ttk.Button(proj, text="Lưu dự án…", command=self.save_project).pack(side="left", padx=6)
+            self.play_all = flat_button(props, "▶ Phát thử toàn bộ", lambda: self.play(False))
+            self.play_one = flat_button(props, "▶ Phát clip chọn", lambda: self.play(True))
+            first, second = self.play_all, self.play_one
+        first.pack(fill="x", padx=12, pady=(0, 6))
+        second.pack(fill="x", padx=12)
 
-        bar = ttk.Frame(body)
-        bar.pack(fill="x", pady=(10, 4))
-        items = [("+ Thêm clip…", self.add_dialog), ("Thêm file đã tick", self.add_ticked),
-                 ("✂ Chia (S)", self.op_split), ("Cắt trái (Q)", lambda: self.op_trim("left")),
-                 ("Cắt phải (W)", lambda: self.op_trim("right")), ("Xoá (Del)", self.op_delete),
-                 ("↶", self.op_undo), ("↷", self.op_redo)]
-        for text, command in items:
-            ttk.Button(bar, text=text, command=command,
-                       width=3 if len(text) == 1 else None).pack(side="left", padx=(0, 5))
-        ttk.Button(bar, text="Vừa khít", command=self.zoom_fit).pack(side="right")
-        ttk.Button(bar, text="＋", width=3, command=lambda: self.zoom(1.5)).pack(side="right", padx=4)
-        ttk.Button(bar, text="－", width=3, command=lambda: self.zoom(1 / 1.5)).pack(side="right")
-        ttk.Label(bar, text="Thu phóng").pack(side="right", padx=6)
+        # ---- timeline: hàng công cụ, thước + đường video, thanh cuộn
+        low = tk.Frame(self.vsplit, bg=PANEL2)
+        self.vsplit.add(low, minsize=int(170 * k), height=int(215 * k), stretch="never")
+        tools = tk.Frame(low, bg=PANEL2)
+        tools.pack(fill="x", padx=8, pady=(6, 4))
+        for text, command in (("✂ Chia (S)", self.op_split), ("Cắt trái (Q)", lambda: self.op_trim("left")),
+                              ("Cắt phải (W)", lambda: self.op_trim("right")), ("Xoá (Del)", self.op_delete)):
+            flat_button(tools, text, command).pack(side="left", padx=(0, 5))
+        tk.Frame(tools, bg=EDGE, width=1).pack(side="left", fill="y", padx=6, pady=4)
+        flat_button(tools, "↶", self.op_undo, padx=9).pack(side="left", padx=(0, 5))
+        flat_button(tools, "↷", self.op_redo, padx=9).pack(side="left")
+        flat_button(tools, "Vừa khít", self.zoom_fit).pack(side="right")
+        flat_button(tools, "＋", lambda: self.zoom(1.5), padx=9).pack(side="right", padx=(4, 6))
+        self.zoom_slider = Slider(tools, 0, 100, command=self.zoom_slider_moved, width=int(120 * k))
+        self.zoom_slider.set(self.slider_of(self.pps))
+        self.zoom_slider.pack(side="right")
+        flat_button(tools, "－", lambda: self.zoom(1 / 1.5), padx=9).pack(side="right", padx=(6, 4))
+        tk.Label(tools, text="Thu phóng", bg=PANEL2, fg=MUTED, font=FONT).pack(side="right", padx=(0, 4))
 
-        frame = ttk.Frame(body)
-        frame.pack(fill="x")
-        self.H = int((self.RULER + self.TRACK + 16) * k)
-        self.tl = tk.Canvas(frame, height=self.H, bg="#111827", highlightthickness=0,
-                            xscrollcommand=self.on_xscroll)
-        self.tl.pack(fill="x")
-        self.hbar = ttk.Scrollbar(frame, orient="horizontal", command=self.tl.xview)
-        self.hbar.pack(fill="x")
-        self.status = tk.StringVar(value="Thêm clip để bắt đầu: bấm ‘+ Thêm clip…’ hoặc ‘Thêm file đã tick’.")
-        ttk.Label(body, textvariable=self.status, wraplength=int(1000 * k)).pack(anchor="w", pady=(6, 0))
+        body = tk.Frame(low, bg=PANEL2)
+        body.pack(fill="both", expand=True, padx=8)
+        gutter = tk.Frame(body, bg=PANEL2, width=int(50 * k))
+        gutter.pack(side="left", fill="y")
+        gutter.pack_propagate(False)
+        tk.Label(gutter, text="Video", bg=PANEL2, fg=MUTED, font=FONT).place(
+            x=2, y=int((self.RULER + 6 + 24) * k))
+        self.tl = tk.Canvas(body, bg=CANVAS_BG, highlightthickness=0, xscrollcommand=self.on_xscroll)
+        self.tl.pack(side="left", fill="both", expand=True)
+        self.hbar = DarkScroll(low, command=self.tl.xview)
+        self.hbar.pack(fill="x", padx=(8 + int(50 * k), 8), pady=(2, 6))
 
         t = self.tl
         t.bind("<ButtonPress-1>", self.press)
@@ -469,32 +782,63 @@ class TimelineWindow(tk.Toplevel):
         t.bind("<MouseWheel>", self.wheel)
         t.bind("<Button-4>", lambda e: self.wheel(e, 1))
         t.bind("<Button-5>", lambda e: self.wheel(e, -1))
-        for keys, action in ((("s", "S"), self.op_split), (("Delete", "BackSpace"), self.op_delete),
-                             (("q", "Q"), lambda: self.op_trim("left")),
-                             (("w", "W"), lambda: self.op_trim("right")),
-                             (("Home",), lambda: self.nudge(None)), (("End",), lambda: self.nudge("end")),
-                             (("plus", "equal"), lambda: self.zoom(1.5)), (("minus",), lambda: self.zoom(1 / 1.5))):
-            for key in keys:
-                self.bind(f"<Key-{key}>", lambda e, a=action: a())
-        self.bind("<Left>", lambda e: self.nudge(-0.1))
-        self.bind("<Right>", lambda e: self.nudge(0.1))
-        self.bind("<Shift-Left>", lambda e: self.nudge(-1))
-        self.bind("<Shift-Right>", lambda e: self.nudge(1))
-        self.bind("<Control-Left>", lambda e: self.nudge(-5))
-        self.bind("<Control-Right>", lambda e: self.nudge(5))
+        keys = ((("s", "S"), self.op_split), (("Delete", "BackSpace"), self.op_delete),
+                (("q", "Q"), lambda: self.op_trim("left")), (("w", "W"), lambda: self.op_trim("right")),
+                (("Home",), lambda: self.nudge(None)), (("End",), lambda: self.nudge("end")),
+                (("plus", "equal"), lambda: self.zoom(1.5)), (("minus",), lambda: self.zoom(1 / 1.5)),
+                (("space",), self.toggle_play))
+        for names, action in keys:
+            for name in names:
+                self.bind(f"<Key-{name}>", lambda e, a=action: self.hotkey(e, a))
+        for seq, step in (("<Left>", -0.1), ("<Right>", 0.1), ("<Shift-Left>", -1), ("<Shift-Right>", 1),
+                          ("<Control-Left>", -5), ("<Control-Right>", 5)):
+            self.bind(seq, lambda e, s=step: self.hotkey(e, lambda: self.nudge(s)))
         self.bind("<Control-z>", lambda e: self.op_undo())
         self.bind("<Control-y>", lambda e: self.op_redo())
         self.bind("<Control-s>", lambda e: self.save_project())
-        self.bind("<space>", lambda e: self.toggle_play())
+        self.bind("<Control-g>", self.focus_goto)
 
-    @staticmethod
-    def combo(parent, label, values, row, width):
-        var = tk.StringVar(value=values[0])
-        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=2)
-        box = ttk.Combobox(parent, textvariable=var, values=values, state="readonly", width=width)
-        box.grid(row=row, column=1, sticky="e", padx=(8, 0), pady=2)
-        var.box = box
-        return var
+    def field(self, parent, label, values, row):
+        tk.Label(parent, text=label, bg=PANEL, fg=MUTED, font=FONT, anchor="w").grid(
+            row=row, column=0, sticky="w", pady=3)
+        box = Choice(parent, values, command=self.update_info, width=16)
+        box.grid(row=row, column=1, sticky="we", padx=(8, 0), pady=3)
+        return box
+
+    def hotkey(self, event, action):
+        if isinstance(event.widget, tk.Entry):  # đang gõ ở ô "Đi tới" thì không coi là phím tắt
+            return
+        action()
+
+    def focus_goto(self, event=None):
+        self.goto.focus_set()
+        self.goto.selection_range(0, "end")
+
+    def goto_time(self, event=None):
+        """Ô 'Đi tới': nhập giờ (h:mm:ss, m:ss hoặc số giây) rồi Enter để nhảy tới điểm đó."""
+        t = parse_time(self.goto.get())
+        total = self.project.total()
+        if t is None:
+            self.status.set("Nhập giờ dạng h:mm:ss, m:ss hoặc số giây (ví dụ 1:23:45).")
+            return
+        if t > total:
+            self.status.set(f"Timeline chỉ dài {fmt(total)}; đã nhảy tới cuối.")
+            t = total
+        else:
+            self.status.set(f"Đã nhảy tới {fmt(t)}.")
+        self.set_time(t)
+        self.ensure_visible()
+        self.focus_set()
+
+    def on_view_resize(self, e):
+        """Khung xem trước đổi cỡ: mpv tự co theo; ở chế độ khung hình tĩnh thì xin lại khung đúng cỡ."""
+        self.PW, self.PH = max(e.width, 160), max(e.height, 90)
+        if not self.player:
+            self.seek_later()
+
+    def set_clock(self):
+        self.clock_now.config(text=fmt(self.t))
+        self.clock_total.config(text=f" / {fmt(self.project.total())}")
 
     # ---- toạ độ
     def X(self, t):
@@ -519,10 +863,17 @@ class TimelineWindow(tk.Toplevel):
 
     @staticmethod
     def tick_step(pps, k):
-        for step in (0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600):
+        for step in TICK_STEPS:
             if step * pps >= 70 * k:
                 return step
-        return 7200
+        return TICK_STEPS[-1]
+
+    def grain(self, tile_w):
+        """Độ mịn (giây) của ô ảnh thu nhỏ ở mức thu phóng hiện tại, làm tròn tới số 'đẹp'."""
+        for step in GRAINS:
+            if step * self.pps >= tile_w:
+                return step
+        return GRAINS[-1]
 
     def redraw(self):
         self.pending_redraw = None
@@ -530,68 +881,77 @@ class TimelineWindow(tk.Toplevel):
             return
         c, k, pr = self.tl, self.k, self.project
         self.refs = []
-        vw = max(c.winfo_width(), 200)
+        vw, vh = max(c.winfo_width(), 200), max(c.winfo_height(), self.H)
         total = pr.total()
         width = max(vw, int(self.X(total) + 220 * k))
         c.delete("all")
-        c.configure(scrollregion=(0, 0, width, self.H))
+        c.configure(scrollregion=(0, 0, width, vh))
         self.drawn_lo = c.canvasx(0)
         lo, hi = self.drawn_lo, c.canvasx(vw)
-        ruler, track_y = self.RULER * k, (self.RULER + 6) * k
-        track_h = self.TRACK * k
-        c.create_rectangle(lo, 0, hi, ruler, fill="#1f2937", outline="")
+        ruler, track_y, track_h = self.RULER * k, (self.RULER + 6) * k, self.TRACK * k
+        c.create_rectangle(lo, 0, hi, ruler, fill=RULER_BG, outline="")
         step = self.tick_step(self.pps, k)
         t = max(int(self.time_at(lo) / step) - 1, 0) * step
         while self.X(t) <= hi + 5:
             x = self.X(t)
-            c.create_line(x, ruler * 0.45, x, ruler, fill="#9ca3af")
+            c.create_line(x, ruler * 0.45, x, ruler, fill=MUTED)
             label = fmt(t)[:-2] if step >= 1 else fmt(t)
-            c.create_text(x + 4, ruler * 0.4, text=label, anchor="w", fill="#d1d5db", font=FONT)
+            c.create_text(x + 4, ruler * 0.4, text=label, anchor="w", fill="#b9b9b9", font=FONT)
             t += step
+        c.create_rectangle(lo, track_y - 5 * k, hi, track_y + track_h + 5 * k, fill=TRACK_BAND, outline="")
+        self.thumbs.begin_frame()
         for i, ((x0, x1), clip) in enumerate(zip(self.spans(), pr.clips)):
             if x1 < lo - 2 or x0 > hi + 2:
                 continue
             self.draw_clip(i, clip, x0, x1, track_y, track_h, lo, hi)
+        self.thumbs.end_frame()
         d = self.drag
         if d and d["kind"] == "move" and d["moved"]:
             gx = d["gx"]
-            c.create_line(gx, track_y - 6, gx, track_y + track_h + 6, fill="#facc15", width=3)
+            c.create_line(gx, track_y - 6, gx, track_y + track_h + 6, fill=ACCENT, width=3)
             w = d["x1"] - d["x0"]
             gl = d["mx"] - d["grab"]
-            c.create_rectangle(gl, track_y, gl + w, track_y + track_h, outline="#facc15", width=2,
-                               fill="#facc15", stipple="gray25")
+            c.create_rectangle(gl, track_y, gl + w, track_y + track_h, outline=ACCENT, width=2,
+                               fill=ACCENT, stipple="gray25")
         px = self.X(self.t)
-        c.create_line(px, 0, px, self.H, fill="#ef4444", width=2, tags="ph")
-        c.create_polygon(px - 6 * k, 0, px + 6 * k, 0, px, 10 * k, fill="#ef4444", outline="", tags="ph")
+        c.create_line(px, 0, px, vh, fill="white", width=2, tags="ph")
+        c.create_polygon(px - 6 * k, 0, px + 6 * k, 0, px, 10 * k, fill="white", outline="", tags="ph")
         self.ph_x = px
-        self.clock.config(text=f"{fmt(self.t)} / {fmt(total)}")
+        self.set_clock()
 
     def draw_clip(self, i, clip, x0, x1, y, h, lo, hi):
-        c, k = self.tl, self.k
+        c, k, th = self.tl, self.k, self.thumbs
         selected = i == self.sel
-        c.create_rectangle(x0, y, x1, y + h, fill="#374151", outline="")
-        self.thumbs.request(clip)
-        first = self.thumbs.get(clip.path, clip.src_in)
-        tw = first.width() if first else int(96 * k)
-        pos = x0 + max(int((lo - x0) // tw), 0) * tw  # bỏ qua các ô ảnh nằm ngoài màn hình
-        while pos < x1 and pos < hi:
-            if pos + tw >= lo:
-                img = self.thumbs.get(clip.path, clip.src_in + (pos - x0 + tw / 2) / self.pps)
-                if img:
-                    room = int(x1 - pos)
-                    if room < img.width():  # tile cuối: cắt cho vừa mép clip
-                        if room >= 2:
-                            crop = tk.PhotoImage()
-                            crop.tk.call(crop, "copy", img, "-from", 0, 0, room, img.height(),
-                                         "-to", 0, 0)
-                            self.refs.append(crop)
-                            c.create_image(pos, y + 2 * k, image=crop, anchor="nw")
-                    else:
-                        c.create_image(pos, y + 2 * k, image=img, anchor="nw")
+        # chỉ vẽ phần đang nhìn thấy: clip dài hàng giờ rộng tới hàng triệu điểm ảnh
+        vx0, vx1 = max(x0, lo - 4), min(x1, hi + 4)
+        c.create_rectangle(vx0, y, vx1, y + h, fill=CLIP_BG, outline="")
+        th.request(clip)
+        lazy = th.is_lazy(clip.path)
+        first = None if lazy else th.get(clip.path, clip.src_in)
+        tw = first.width() if first else th.tile_w
+        grain = self.grain(tw) if lazy else None
+        pos = x0 + max(int((vx0 - x0) // tw), 0) * tw  # bỏ qua các ô ảnh nằm ngoài màn hình
+        while pos < vx1:
+            t_src = clip.src_in + (pos - x0 + tw / 2) / self.pps
+            img = th.tile(clip.path, clip.src_dur, t_src, grain) if lazy else th.get(clip.path, t_src)
+            if img:
+                room = int(x1 - pos)
+                if room < img.width():  # ô cuối: cắt cho vừa mép clip
+                    if room >= 2:
+                        crop = tk.PhotoImage()
+                        crop.tk.call(crop, "copy", img, "-from", 0, 0, room, img.height(), "-to", 0, 0)
+                        self.refs.append(crop)
+                        c.create_image(pos, y + 2 * k, image=crop, anchor="nw")
+                else:
+                    c.create_image(pos, y + 2 * k, image=img, anchor="nw")
             pos += tw
-        c.create_rectangle(x0, y, x1, y + h, outline="#facc15" if selected else "#9ca3af",
-                           width=3 if selected else 1)
-        room_chars = int((x1 - x0 - 12 * k) // (7 * k))
+        col, width = ("white", 2) if selected else ("#0a3b3e", 1)
+        c.create_line(vx0, y, vx1, y, fill=col, width=width)
+        c.create_line(vx0, y + h, vx1, y + h, fill=col, width=width)
+        for edge in (x0, x1):
+            if lo - 4 <= edge <= hi + 4:
+                c.create_line(edge, y, edge, y + h, fill=col, width=width)
+        room_chars = int((min(x1, hi) - max(x0, lo) - 12 * k) // (7 * k))
         if room_chars >= 4:
             text = f"{i + 1}. {clip.path.name}  {fmt(clip.dur)}"
             if len(text) > room_chars:
@@ -604,8 +964,9 @@ class TimelineWindow(tk.Toplevel):
             c.tag_lower(back, item)
         if selected:
             for edge in (x0, x1):
-                c.create_rectangle(edge - 3 * k, y + h * 0.25, edge + 3 * k, y + h * 0.75,
-                                   fill="#facc15", outline="")
+                if lo - 4 <= edge <= hi + 4:
+                    c.create_rectangle(edge - 3 * k, y + h * 0.25, edge + 3 * k, y + h * 0.75,
+                                       fill="white", outline="")
 
     # ---- chọn, kéo
     def hit(self, x, y):
@@ -753,21 +1114,34 @@ class TimelineWindow(tk.Toplevel):
             width = float(c.cget("scrollregion").split()[2]) or 1.0
             c.xview_moveto(max(x - c.winfo_width() / 2, 0) / width)
 
-    def zoom(self, factor):
+    def slider_of(self, pps):
+        return 100 * math.log(pps / MIN_PPS) / math.log(MAX_PPS / MIN_PPS)
+
+    def set_pps(self, value):
+        self.pps = min(max(value, MIN_PPS), MAX_PPS)
+        self.zoom_slider.set(self.slider_of(self.pps))
+
+    def rescale(self, pps):
+        """Đổi mức thu phóng, giữ đầu đọc đứng yên trên màn hình."""
         c = self.tl
-        anchor = self.X(self.t)
-        offset = anchor - c.canvasx(0)
-        self.pps = min(max(self.pps * factor, 2.0), 800.0)
+        offset = self.X(self.t) - c.canvasx(0)
+        self.set_pps(pps)
         self.redraw()
         width = float(c.cget("scrollregion").split()[2]) or 1.0
         c.xview_moveto(max(self.X(self.t) - offset, 0) / width)
+
+    def zoom(self, factor):
+        self.rescale(self.pps * factor)
+
+    def zoom_slider_moved(self, value):
+        self.rescale(MIN_PPS * (MAX_PPS / MIN_PPS) ** (value / 100))
 
     def zoom_fit(self):
         total = self.project.total()
         if total <= 0:
             return
         avail = max(self.tl.winfo_width() - 2 * self.PAD * self.k - 20, 100)
-        self.pps = min(max(avail / total, 2.0), 800.0)
+        self.set_pps(avail / total)
         self.tl.xview_moveto(0)
         self.redraw()
 
@@ -867,13 +1241,13 @@ class TimelineWindow(tk.Toplevel):
         self.view.delete("all")
         if loc is None:
             self.photo = None
-            self.view.create_text(self.PW // 2, self.PH // 2, fill="#9ca3af",
-                                  text="Chưa có clip nào")
+            self.view.create_text(self.view.winfo_width() // 2, self.view.winfo_height() // 2,
+                                  fill=MUTED, text="Chưa có clip nào")
             return
         i, off = loc
         c = self.project.clips[i]
         src_t = round(min(c.src_in + off, max(c.src_out - 0.04, c.src_in)), 2)
-        self.frame_req = (c.path, src_t)
+        self.frame_req = (c.path, src_t, min(self.PW, 1280), min(self.PH, 720))
         self.frame_evt.set()
 
     def frame_loop(self):
@@ -887,7 +1261,7 @@ class TimelineWindow(tk.Toplevel):
                 continue
             data = self.frame_cache.get(req)
             if data is None:
-                data = self.tools.frame(self.tools.ffmpeg, req[0], req[1], self.PW, self.PH)
+                data = self.tools.frame(self.tools.ffmpeg, req[0], req[1], req[2], req[3])
                 if data:
                     self.frame_cache[req] = data
                     if len(self.frame_cache) > 80:
@@ -906,7 +1280,7 @@ class TimelineWindow(tk.Toplevel):
             self.player, self.use_mpv = None, False
             self.mpv_frame.destroy()
             self.mpv_frame = None
-            for widget in (self.play_btn, self.speed_box, self.vol):
+            for widget in (self.play_btn, self.speed, self.vol):
                 widget.config(state="disabled")
             self.hint.config(text=f"Không dùng được libmpv ({err}). Xem trước bằng khung hình tĩnh.")
             return
@@ -986,6 +1360,9 @@ class TimelineWindow(tk.Toplevel):
         if self.closing or not self.player:
             return
         st = self.player.poll()
+        self.tick_no += 1
+        if st["ready"] and self.tick_no % 5 == 0:  # ~5 lần/giây: giữ cửa sổ hình của mpv đúng cỡ khung chứa
+            self.player.fit_window(self.holder.winfo_width(), self.holder.winfo_height())
         if st["error"]:
             self.status.set(f"mpv không phát được: {st['error']}")
             self.player.error = None
@@ -1008,7 +1385,7 @@ class TimelineWindow(tk.Toplevel):
         """Dời đầu đọc mà không vẽ lại cả timeline; cuộn theo khi đầu đọc ra khỏi màn hình."""
         c, k = self.tl, self.k
         px = self.X(self.t)
-        self.clock.config(text=f"{fmt(self.t)} / {fmt(self.project.total())}")
+        self.set_clock()
         if self.ph_x is None:
             self.later_redraw()
             return
@@ -1022,7 +1399,16 @@ class TimelineWindow(tk.Toplevel):
     # ---- phát thử
     def play(self, only_selected):
         pr = self.project
-        clips = [pr.clips[self.sel]] if only_selected and self.sel is not None else list(pr.clips)
+        note = ""
+        if only_selected and self.sel is not None:
+            clips = [pr.clips[self.sel]]
+            start = pr.starts()[self.sel]
+            t0 = self.t - start if start <= self.t < start + clips[0].dur else 0.0
+        else:
+            clips, t0 = list(pr.clips), self.t
+        if clips and sum(c.dur for c in clips) > LIVE_PROXY_SECONDS * 2:  # rất dài: chỉ dựng đoạn từ đầu đọc
+            clips = window_clips(clips, t0, LIVE_PROXY_SECONDS)
+            note = f" (chỉ {LIVE_PROXY_SECONDS // 60} phút từ đầu đọc vì timeline dài)"
         if not clips:
             self.status.set("Timeline chưa có clip nào để phát thử.")
             return
@@ -1043,7 +1429,7 @@ class TimelineWindow(tk.Toplevel):
         self.busy = True
         for button in (self.play_all, self.play_one):
             button.config(state="disabled")
-        self.status.set("Đang dựng bản phát thử (480p, nhanh)…")
+        self.status.set("Đang dựng bản phát thử (480p, nhanh)…" + note)
         threading.Thread(target=self.render, args=(cmd, total, out), daemon=True).start()
 
     def render(self, cmd, total, out):
@@ -1123,7 +1509,7 @@ class TimelineWindow(tk.Toplevel):
             return
         for var, key in ((self.shape, "shape"), (self.side, "side"), (self.fit, "fit")):
             value = (data.get("options") or {}).get(key)
-            if value in var.box["values"]:
+            if value in var.values:
                 var.set(value)
         self.project = Project()
         self.pause()
@@ -1147,18 +1533,18 @@ class TimelineWindow(tk.Toplevel):
     # ---- thông tin, hàng đợi sự kiện
     def update_info(self):
         pr = self.project
-        lines = []
         if self.sel is not None and self.sel < len(pr.clips):
             c = pr.clips[self.sel]
-            lines += [f"{self.sel + 1}. {c.path.name}",
-                      f"Lấy từ {fmt(c.src_in)} → {fmt(c.src_out)} của file gốc ({fmt(c.src_dur)})",
-                      f"Dài {fmt(c.dur)} · bắt đầu ở {fmt(pr.starts()[self.sel])} trên timeline"]
+            lines = [f"{self.sel + 1}. {c.path.name}", f"Vào {fmt(c.src_in)} → ra {fmt(c.src_out)}",
+                     f"Dài {fmt(c.dur)} · tại {fmt(pr.starts()[self.sel])}"]
         else:
-            lines.append("Bấm vào một clip để chọn.")
+            lines = ["Bấm vào một clip để chọn."]
+        self.info.set("\n".join(lines))
         if pr.clips:
             w, h = canvas_size(self.shape.get(), self.side.get(), pr.clips[0])
-            lines.append(f"\nDự án: {len(pr.clips)} clip · {fmt(pr.total())} · khung ra {w}×{h}")
-        self.info.set("\n".join(lines))
+            self.proj.set(f"{len(pr.clips)} clip · {fmt(pr.total())} · khung ra {w}×{h}")
+        else:
+            self.proj.set("Chưa có clip nào.")
 
     def pump(self):
         if self.closing or not self.winfo_exists():
@@ -1172,16 +1558,21 @@ class TimelineWindow(tk.Toplevel):
                 if image:
                     try:
                         self.photo = tk.PhotoImage(data=image)
-                        self.view.create_image(self.PW // 2, self.PH // 2, image=self.photo)
+                        self.view.create_image(self.view.winfo_width() // 2,
+                                               self.view.winfo_height() // 2, image=self.photo)
                     except tk.TclError:
                         self.photo = None
                 else:
-                    self.view.create_text(self.PW // 2, self.PH // 2, fill="#9ca3af",
-                                          text="Không đọc được khung hình này")
+                    self.view.create_text(self.view.winfo_width() // 2, self.view.winfo_height() // 2,
+                                          fill=MUTED, text="Không đọc được khung hình này")
             elif kind == "thumbs":
                 path, step, files = data
                 self.thumbs.sets[path] = (step, files)
                 self.later_redraw()
+            elif kind == "tile":
+                key, file = data
+                if self.thumbs.add_tile(key, file):
+                    self.later_redraw()
             elif kind == "clip":
                 p, info, span, undoable = data
                 if not info or not info["video"] or not info["dur"]:

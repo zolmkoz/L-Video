@@ -1,8 +1,25 @@
-# Lò Video v2.1
+# Lò Video v2.2
 
 **Lò Video** là ứng dụng giao diện đồ họa (Tkinter) viết bằng Python, sử dụng **FFmpeg** để chuyển đổi, cắt/chia, ghép, đổi khung hình và nén âm thanh/video **hoàn toàn offline trên máy tính**. Ứng dụng hỗ trợ tăng tốc phần cứng (GPU) với cơ chế tự động rơi về CPU khi cần, hiển thị tiến độ và thời gian còn lại (ETA), tự động đặt tên file đầu ra để không ghi đè file cũ và lưu cấu hình người dùng tại `~/.lo_video.json`.
 
 ---
+
+## Có gì mới trong v2.2
+
+* **Giao diện trình chỉnh sửa làm lại theo kiểu CapCut** (nền tối, nút phẳng):
+  * **Khung xem trước rộng**, chiếm phần lớn cửa sổ và tự co giãn theo cỡ cửa sổ; video luôn nằm giữa, lấp đầy chiều cao khung.
+  * **Bảng thông tin hẹp** bên phải (clip đang chọn, Khung ra / Độ phân giải / Lấp khung, nút xem thử). Kéo **thanh chia** giữa các vùng để đổi cỡ: giữa khung xem trước và bảng thông tin, và giữa phần trên với timeline.
+  * Thanh trên cùng gọn: *Thêm clip*, *Thêm file đã tick*, *Mở / Lưu dự án* và nút chính **Xuất video…**. Hàng công cụ sửa (Chia, Cắt trái/phải, Xoá, Hoàn tác / Làm lại) nằm ngay trên timeline, kèm **thanh trượt thu phóng**.
+  * Thời gian hiện tại màu xanh ngọc cạnh tổng thời lượng, thanh điều khiển phát ở giữa (Phát, nhích 0,1 / 1 giây), tốc độ và âm lượng ở bên phải; clip đang chọn viền trắng, đầu đọc màu trắng.
+  * **Ô Đi tới** (hoặc **Ctrl+G**): gõ `1:23:45`, `83:45` hoặc số giây rồi Enter để nhảy thẳng tới điểm đó.
+* **Timeline dài hơn 24 giờ:**
+  * Thu phóng xuống tới 0,005 điểm ảnh/giây nên cả video 24 giờ vẫn vừa một màn hình; thước thời gian hiện đủ giờ (ví dụ `24:30:00`), đồng hồ hiện dạng `25:00:06.0`.
+  * File dài hơn 20 phút: ảnh thu nhỏ **trích theo nhu cầu**, chỉ những ô đang nhìn thấy (mỗi ô một lần tua nhanh), ô cuộn ra khỏi màn hình thì bỏ nên không phải giải mã cả file.
+  * Chỉ vẽ phần đang nhìn thấy nên kéo và thu phóng vẫn mượt dù timeline rộng hàng chục triệu điểm ảnh.
+  * **Dựng bản xem thử** của timeline rất dài chỉ lấy 3 phút tính từ đầu đọc (có ghi chú trên thanh trạng thái). Xem trực tiếp bằng mpv thì không bị giới hạn.
+  * Đã kiểm thử bằng file giả lập 25 giờ: tải, thu phóng vừa khít, nhảy tới 24:30:00, chia, cắt, xuất một đoạn nhỏ, lưu / mở dự án.
+  * Lưu ý: xuất cả nhiều giờ video vẫn phải nén lại nên mất thời gian thực tế; với đoạn dài, hãy dùng *Chia* và *Cắt* để chỉ xuất phần cần thiết.
+* Sửa lỗi cửa sổ hình của mpv giữ nguyên kích thước cũ sau khi nạp lại timeline hoặc khi đổi cỡ cửa sổ: app giờ chủ động đưa nó về đúng cỡ khung xem trước.
 
 ## Có gì mới trong v2.1
 
