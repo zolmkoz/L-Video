@@ -1,8 +1,38 @@
-# Lò Video v1.9
+# Lò Video v2.1
 
 **Lò Video** là ứng dụng giao diện đồ họa (Tkinter) viết bằng Python, sử dụng **FFmpeg** để chuyển đổi, cắt/chia, ghép, đổi khung hình và nén âm thanh/video **hoàn toàn offline trên máy tính**. Ứng dụng hỗ trợ tăng tốc phần cứng (GPU) với cơ chế tự động rơi về CPU khi cần, hiển thị tiến độ và thời gian còn lại (ETA), tự động đặt tên file đầu ra để không ghi đè file cũ và lưu cấu hình người dùng tại `~/.lo_video.json`.
 
 ---
+
+## Có gì mới trong v2.1
+
+* **Xem trước timeline phát trực tiếp ngay trong cửa sổ chỉnh sửa** (nhúng bộ phát mpv, file `mpvplayer.py`):
+  * Nút **▶ Phát / ❚❚ Dừng** (phím **Space**), đầu đọc chạy theo thời gian thực và tự cuộn theo, **Tốc độ** 0,5x–2x, **Âm lượng**.
+  * Tua tức thì và chính xác từng khung hình: bấm hoặc kéo trên thước thời gian, hoặc dùng các nút nhích 0,1 / 1 giây. Kéo tua khi đang phát thì tạm dừng rồi tự phát tiếp.
+  * **▶ Phát clip chọn** chỉ phát đúng clip đang chọn rồi dừng ở khung cuối của clip.
+  * Sửa timeline (chia, cắt, xoá, đổi thứ tự…) thì dừng phát và nạp lại timeline mới.
+  * Khung xem trước hiện khung gốc của từng clip (có thể có viền đen); file xuất vẫn theo **Khung ra** và **Lấp khung** bạn chọn. Muốn xem đúng kết quả cuối thì bấm **Dựng bản xem thử**.
+* **Cần file `libmpv-2.dll` (không bắt buộc):** không có file này thì trình chỉnh sửa tự dùng cách cũ (khung hình tĩnh + *Dựng bản xem thử*), mọi chức năng khác không đổi. Cách lấy:
+  1. Vào trang Releases của một bản dựng mpv cho Windows (ví dụ `shinchiro/mpv-winbuild-cmake` hoặc `zhongfly/mpv-winbuild` trên GitHub).
+  2. Tải gói `mpv-dev-x86_64-….7z` (hoặc bản `mpv-dev-lgpl-x86_64-….7z`). **Không** chọn bản có chữ `v3` trừ khi chắc CPU hỗ trợ AVX2.
+  3. Giải nén, lấy file `libmpv-2.dll`.
+  4. Đặt file đó **cạnh `Lò Video.exe`** (không cần build lại), hoặc thêm `--add-binary "libmpv-2.dll;."` vào lệnh build để nhúng vào exe.
+* Không cần cài thêm gói Python nào: `mpvplayer.py` gọi thẳng libmpv bằng `ctypes`. Đặt biến môi trường `LOV_NO_MPV=1` để tắt mpv khi cần gỡ lỗi.
+* Lưu ý giấy phép: gói libmpv phổ biến được dựng cùng FFmpeg bản GPL nên cũng theo GPL; bản `lgpl` ít ràng buộc hơn nếu bạn định phát hành app cho người khác. Đây là thông tin tham khảo, không phải tư vấn pháp lý.
+* Nếu cửa sổ xem trước không nhận phím tắt sau khi bấm vào vùng hình, bấm vào timeline một lần để trả lại phím tắt; mọi thao tác đều có nút bấm tương ứng.
+
+## Có gì mới trong v2.0
+
+* **Tab mới Timeline (chỉnh sửa kiểu timeline):** bấm **Mở trình chỉnh sửa timeline…** để mở cửa sổ riêng (mã nguồn tách thành file `timeline.py`). Các file đang tick ☑ trong danh sách được đưa vào timeline sẵn.
+  * **Kéo mép clip** để cắt đầu/đuôi, **kéo thân clip** để đổi thứ tự (thanh vàng báo chỗ sẽ thả), **kéo đầu đọc đỏ** hoặc bấm lên thước thời gian để tua.
+  * **Chia (S)** tại đầu đọc, **Cắt trái (Q)** / **Cắt phải (W)** bỏ phần đầu/đuôi clip tới đầu đọc, **Xoá (Del)** (các clip sau tự dồn lên), **Hoàn tác / Làm lại** (Ctrl+Z / Ctrl+Y, 100 bước).
+  * Mỗi clip có dải **ảnh thu nhỏ**; ô xem trước hiện đúng khung hình tại đầu đọc. Phím ← → nhích 0,1 giây, Shift 1 giây, Ctrl 5 giây; Ctrl + cuộn chuột hoặc nút ＋ － để thu phóng, **Vừa khít** để thấy toàn bộ.
+  * **Phát thử toàn bộ / Phát clip chọn:** dựng nhanh một bản 480p rồi mở bằng trình phát mặc định của máy (chưa phát thời gian thực ngay trong cửa sổ).
+  * **Xuất video…** dùng chung hệ thống xử lý của app: tiến độ, card đồ hoạ, mức Chất lượng, Lịch sử xuất, nút Huỷ. Chọn **Khung ra** (theo clip đầu tiên / ngang / dọc / vuông), **Độ phân giải** và **Lấp khung** (mặc định *Nền mờ*) khi các clip khác kích thước. File ra: `*_bientap.mp4`.
+  * **Lưu / Mở dự án** (`.lovproj`) để chỉnh sửa tiếp lần sau; đóng cửa sổ khi chưa lưu thì app hỏi.
+  * Các clip liền kề cắt từ cùng một file mà không bỏ phần nào được gộp lại lúc xuất; mỗi lần xuất tối đa 80 đoạn.
+* Thanh bên và hàng tab được thu gọn khoảng cách để đủ chỗ cho tab mới trên màn hình 1366×768.
+* Ảnh xem trước (cắt, che vùng, timeline) đọc được cả video camera HEVC bị lỗi `PPS id out of range`.
 
 ## Có gì mới trong v1.9
 
@@ -103,7 +133,7 @@
 
 ### Cách 1: Chạy trực tiếp từ mã nguồn Python
 
-1. Tải file `lo_video.py` và đặt `ffmpeg.exe` (nếu có) vào cùng một thư mục hoặc thêm FFmpeg vào `PATH`.
+1. Tải ba file `lo_video.py`, `timeline.py` và `mpvplayer.py` (phải nằm cùng thư mục) và đặt `ffmpeg.exe` (nếu có) vào cùng một thư mục hoặc thêm FFmpeg vào `PATH`.
 2. *(Tùy chọn)* Đặt file biểu tượng `icon.ico` vào cùng thư mục tài nguyên/app nếu muốn dùng icon riêng thay cho biểu tượng nút phát mặc định.
 3. *(Tùy chọn)* Cài đặt `tkinterdnd2` để hỗ trợ kéo thả file:
 ```bash
@@ -130,13 +160,15 @@ pip install pyinstaller tkinterdnd2
 ```
 
 
-2. Đặt `lo_video.py`, `ffmpeg.exe` và `icon.ico` vào cùng thư mục dự án, sau đó chạy lệnh build:
+2. Đặt `lo_video.py`, `timeline.py`, `mpvplayer.py`, `ffmpeg.exe` và `icon.ico` (và `libmpv-2.dll` nếu muốn nhúng sẵn trình phát) vào cùng thư mục dự án, sau đó chạy lệnh build:
 ```bash
 python -m PyInstaller --noconsole --onefile --name "Lò Video" --icon "icon.ico" --collect-all tkinterdnd2 --add-binary "ffmpeg.exe;." --add-data "icon.ico;." lo_video.py
 
 ```
 
 
+> **Trình phát mpv (tuỳ chọn):** muốn nhúng sẵn vào exe, thêm `--add-binary "libmpv-2.dll;."` vào lệnh trên (cần có file `libmpv-2.dll` trong thư mục dự án). Hoặc không nhúng mà thả `libmpv-2.dll` cạnh file `.exe` sau khi build. Lấy file ở đâu: xem mục *Có gì mới trong v2.1*.
+> 
 > **Lưu ý:** Khi chạy file `.exe`, app sẽ tự ưu tiên tìm `ffmpeg.exe` trong `_MEIPASS` hoặc thư mục chứa file `.exe`, đồng thời nạp `icon.ico` qua hàm `resource("icon.ico")`. Nếu thiếu FFmpeg, app sẽ hiện thông báo lỗi và thoát.
 > 
 > 
@@ -274,6 +306,11 @@ Mỗi tab đều có thanh công cụ quản lý danh sách đầu vào:
 * **Chất lượng**: `Nhỏ gọn`, `Cân bằng` (mặc định), `Cao (chậm hơn)` — áp dụng cho các tác vụ nén lại (đổi video, ghép, cắt chính xác, dọc ↔ ngang, âm thanh).
 * **Phát tiếng báo khi xong**: bật/tắt âm báo khi hoàn tất hoặc lỗi.
 * **▶ Bắt đầu / Huỷ / Mở thư mục / Giới thiệu**: chạy tác vụ, dừng tiến trình FFmpeg đang chạy, mở nhanh thư mục chứa file vừa xuất (trên Windows) và xem thông tin phiên bản.
+
+#### 12. Timeline (`edit`)
+
+* Tab chỉ có nút **Mở trình chỉnh sửa timeline…**; toàn bộ thao tác nằm trong cửa sổ chỉnh sửa (xem mục *Có gì mới trong v2.0*). Nút **▶ Bắt đầu** ở tab này cũng chỉ mở cửa sổ chỉnh sửa; việc xuất bắt đầu bằng nút **Xuất video…** trong cửa sổ đó.
+* Phím tắt: `S` chia · `Q` / `W` cắt đầu / đuôi tới đầu đọc · `Del` xoá · `Ctrl+Z` / `Ctrl+Y` hoàn tác / làm lại · `Ctrl+S` lưu dự án · `←` `→` nhích đầu đọc · `Home` / `End` về đầu / cuối · `+` `-` thu phóng.
 
 #### 9. Sửa & lọc (`fix`)
 

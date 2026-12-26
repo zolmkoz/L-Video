@@ -16,6 +16,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, font, messagebox, ttk
+from types import SimpleNamespace
+
+import timeline  # trình chỉnh sửa timeline (file timeline.py cùng thư mục)
 
 try:  # kéo thả file (không có thư viện thì app vẫn chạy)
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -27,7 +30,7 @@ except ImportError:
     winsound = None
 APP_NAME = "Lò Video"  # tên hiện trên cửa sổ và trong phần Giới thiệu
 AUTHOR = "Made by zolmkoz"  # người tạo app, hiện ở cuối cửa sổ và trong phần Giới thiệu
-VERSION = "1.9"
+VERSION = "2.1"
 UI_FONT = "Segoe UI"
 BG, ACCENT, TEXT, MUTED, LINE = "#f3f4f6", "#2563eb", "#111827", "#6b7280", "#d1d5db"
 SENDTO = Path(os.environ.get("APPDATA", ".")) / "Microsoft" / "Windows" / "SendTo" / "Lò Video.lnk"
@@ -434,9 +437,9 @@ def text_filter(src, tag, textfile, font, size, pos, margin, expand=True):
 
 def frame_png(ffmpeg, src, t, w, h):
     """Một khung hình của video ở giây t, dạng PNG mã hoá base64 (rỗng nếu lỗi)."""
-    cmd = [ffmpeg, "-hide_banner", "-v", "error", "-ss", str(t), "-i", str(src), "-frames:v", "1",
-           "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease",
-           "-f", "image2pipe", "-vcodec", "png", "-"]
+    cmd = with_probe([ffmpeg, "-hide_banner", "-v", "error", "-ss", str(t), "-i", str(src),
+                      "-frames:v", "1", "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease",
+                      "-f", "image2pipe", "-vcodec", "png", "-"])
     try:
         data = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=30,
                               creationflags=NO_WINDOW).stdout
@@ -934,7 +937,7 @@ class Pages(ttk.Frame):
         self.pages, self.current, self.shown = [], tk.IntVar(value=0), None
 
     def heading(self, text):
-        ttk.Label(self.side, text=text, style="Group.TLabel").pack(anchor="w", padx=8, pady=(10, 2))
+        ttk.Label(self.side, text=text, style="Group.TLabel").pack(anchor="w", padx=8, pady=(8, 1))
 
     def add(self, widget, text=""):
         self.pages.append(widget)
@@ -1639,7 +1642,7 @@ HISTORY_MAX = 50  # đầy thì tự bỏ mục cũ nhất
 HISTORY_KEYS = ("t", "kind", "srcs", "outs", "status", "detail", "size_in", "size_out", "engine", "secs")
 KIND_NAMES = {"audio": "Âm thanh", "video": "Đổi video", "orient": "Dọc/Ngang", "gif": "GIF",
               "merge": "Ghép video", "cut": "Cắt/chia", "shrink": "Rút gọn", "fix": "Sửa & lọc",
-              "mark": "Chữ & logo", "mask": "Che vùng", "zip": "Nén"}
+              "mark": "Chữ & logo", "mask": "Che vùng", "zip": "Nén", "edit": "Timeline"}
 
 
 def load_history():
@@ -1851,6 +1854,7 @@ class App:
         self.cancelled, self.events = False, queue.Queue()
         self.active, self.job, self.engine = None, "", "CPU"
         self.procs, self.tmps, self.lock = set(), set(), threading.Lock()
+        self.editor = None  # cửa sổ chỉnh sửa timeline đang mở
         self.pct, self.finished, self.njobs, self.began = {}, 0, 1, 0.0
         root.title(APP_NAME)
         k = max(1.0, root.winfo_fpixels("1i") / 96)  # hệ số phóng to của Windows
@@ -1912,6 +1916,15 @@ class App:
         g.start = g.entry("Bắt đầu (giây)", "0")
         g.length = g.entry("Độ dài (giây)", "5")
         book.heading("CHỈNH SỬA")
+        ed = Tab(self, book, " Timeline ", "edit",
+                 "Chỉnh sửa kiểu timeline: kéo để cắt, chia, xoá, đổi thứ tự clip rồi xuất thành một "
+                 "video. Bấm ‘Mở trình chỉnh sửa’; các file đang tick ☑ trong danh sách được đưa vào "
+                 "timeline sẵn, có thể thêm clip khác trong cửa sổ chỉnh sửa. Phím tắt: S chia, "
+                 "Q/W cắt đầu/đuôi tới đầu đọc, Del xoá, Ctrl+Z hoàn tác, Space phát/dừng, ← → nhích đầu đọc. "
+                 "Có file libmpv-2.dll cạnh app thì xem trước phát trực tiếp có tiếng ngay trong cửa sổ.")
+        ttk.Button(ed.options, text="Mở trình chỉnh sửa timeline…", command=self.open_editor).pack(
+            side="left")
+        self.edit_tab = ed
         m = Tab(self, book, " Ghép video ", "merge",
                 "Nối tiếp: ghép theo thứ tự từ trên xuống. Nhiều camera: xếp 2–5 camera chạy cùng lúc "
                 "trên một màn hình, theo thứ tự trong danh sách; có thể ghi tên camera, hiện giờ quay, căn các "
@@ -2059,7 +2072,7 @@ class App:
         z.preset = z.combo("Mẫu", list(ZIP_PRESETS))
         z.mb = z.entry("Dung lượng mong muốn (MB)", "25")
         z.preset.box.bind("<<ComboboxSelected>>", lambda e: self.apply_preset(z))
-        self.tabs = [a, v, o, g, m, c, r, f, mk, mz, z]
+        self.tabs = [a, v, o, g, ed, m, c, r, f, mk, mz, z]
         for t in self.tabs:
             t.freeze()
 
@@ -2151,7 +2164,7 @@ class App:
         style.configure("Go.TButton", font=(UI_FONT, 12, "bold"), padding=(18, 6))
         style.configure("Treeview", rowheight=int(26 * max(1.0, self.root.winfo_fpixels("1i") / 96)))
         style.configure("Treeview.Heading", font=(UI_FONT, 10, "bold"))
-        style.configure("TNotebook.Tab", padding=(8, 4))
+        style.configure("TNotebook.Tab", padding=(6, 4))
 
     def set_ui(self, ui):
         """Lưu kiểu giao diện; áp dụng sau khi khởi động lại app."""
@@ -2200,7 +2213,7 @@ class App:
                         font=(UI_FONT, 8, "bold"))
         style.configure("Foot.TLabel", background="white", foreground=MUTED, font=(UI_FONT, 8))
         style.configure("Side.Toolbutton", background="white", foreground=TEXT, anchor="w",
-                        padding=(12, 7), borderwidth=0, relief="flat", font=(UI_FONT, 10))
+                        padding=(12, 5), borderwidth=0, relief="flat", font=(UI_FONT, 10))
         style.map("Side.Toolbutton", background=[("selected", "#e8f0fe"), ("active", "#f3f4f6")],
                   foreground=[("selected", ACCENT)])
         for name in ("TButton", "TMenubutton"):
@@ -2425,6 +2438,9 @@ class App:
 
     def start(self):
         tab = self.tabs[self.book.index("current")]
+        if tab.kind == "edit":  # việc xuất nằm trong cửa sổ chỉnh sửa
+            self.open_editor()
+            return
         need = 2 if tab.kind == "merge" else 1
         grid = tab.kind == "merge" and tab.mode.get() == MERGE_MODES[1]
         if grid and len(tab.files) > 5:
@@ -2511,21 +2527,53 @@ class App:
             except ValueError:
                 messagebox.showerror("Sai thời gian", "Nhập số giây hoặc dạng phút:giây.")
                 return
+        self.launch(tab, list(tab.files), opt)
+
+    def launch(self, tab, files, opt):
+        """Bắt đầu xử lý `files` với tuỳ chọn `opt` (dùng chung cho mọi chức năng và cho timeline)."""
         self.save()
         opt["encoders"] = list(self.encoders) if self.use_gpu.get() else []
         opt["parallel"] = int(self.parallel.get())
         self.cancelled = False
         self.active = tab
-        for f in tab.files:
+        for f in files:
             tab.set_cell(f, "state", "Chờ")
         self.go.config(state="disabled")
-        threading.Thread(target=self.work, args=(list(tab.files), opt), daemon=True).start()
+        threading.Thread(target=self.work, args=(list(files), opt), daemon=True).start()
+
+    def open_editor(self):
+        """Mở (hoặc đưa lên trước) cửa sổ chỉnh sửa timeline."""
+        if self.editor is not None and self.editor.winfo_exists():
+            self.editor.deiconify()
+            self.editor.lift()
+            return
+        tools = SimpleNamespace(
+            ffmpeg=self.ffmpeg, probe=probe, probe_opts=PROBE_OPTS, frame=frame_png,
+            base_cmd=base_cmd, h264=h264, fit_filter=fit_filter, FIT_MODES=FIT_MODES,
+            export=self.export_timeline, ticked=self.box.checked_files)
+        self.editor = timeline.TimelineWindow(
+            self.root, tools, self.box.checked_files(),
+            on_close=lambda: setattr(self, "editor", None))
+
+    def export_timeline(self, clips, shape, side, fit):
+        """Nhận timeline từ cửa sổ chỉnh sửa và xuất bằng chung hệ thống xử lý của app
+        (tiến độ, card đồ hoạ, lịch sử, huỷ). Trả về (ok, thông báo)."""
+        if str(self.go.cget("state")) == "disabled":
+            return False, "Đang có việc chạy ở cửa sổ chính. Hãy đợi xong rồi xuất."
+        files = list(dict.fromkeys(c.path for c in clips))
+        opt = {"kind": "edit", "folder": self.folder.get(), "fmt": "mp4", "size": SIZES[0],
+               "start": 0, "length": 5, "q": QUALITY[self.quality.get()],
+               "clips": list(clips), "shape": shape, "side": side, "fit": fit}
+        self.launch(self.edit_tab, files, opt)
+        self.root.deiconify()
+        self.root.lift()
+        return True, "Đã bắt đầu xuất, theo dõi tiến độ ở cửa sổ chính."
 
     def mark(self, paths, text):
         self.events.put(("file", (self.active, list(paths), text)))
 
     def work(self, files, opt):
-        groups = [files] if opt["kind"] == "merge" else [[f] for f in files]
+        groups = [files] if opt["kind"] in ("merge", "edit") else [[f] for f in files]
         if opt["kind"] == "mark" and opt.get("time_manual") and opt["time"]:
             at, opt["starts"] = opt["manual_start"], {}  # giờ bắt đầu của từng file theo thứ tự danh sách
             for f in files:
@@ -2632,6 +2680,13 @@ class App:
         folder = opt["folder"] or src.parent
         infos = [probe(self.ffmpeg, f) for f in group]
         ext = src.suffix.lstrip(".")
+        if kind == "edit":
+            out = output_path(folder, src.stem + "_bientap", "mp4")
+            canvas = timeline.canvas_size(opt["shape"], opt["side"], opt["clips"][0])
+            cmd, total = timeline.export_cmd(
+                SimpleNamespace(base_cmd=base_cmd, h264=h264, fit_filter=fit_filter),
+                self.ffmpeg, opt["clips"], out, canvas, opt["fit"], q)
+            return [(cmd, out, total)]
         if kind == "cut":
             spans = cut_spans(opt, infos[0]["dur"])
             tag = "_cat" if opt["mode"] in CUT_MODES[:2] else "_phan"
@@ -2883,6 +2938,10 @@ class App:
                     proc.kill()
 
     def close(self):
+        if self.editor is not None and self.editor.winfo_exists():
+            self.editor.close()  # có thể hỏi lưu dự án; người dùng chọn Huỷ thì không thoát app
+            if self.editor is not None:
+                return
         self.save()
         self.cancel()
         with self.lock:
