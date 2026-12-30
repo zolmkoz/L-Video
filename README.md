@@ -1,8 +1,37 @@
-# Lò Video v2.2
+# Lò Video v2.3
 
 **Lò Video** là ứng dụng giao diện đồ họa (Tkinter) viết bằng Python, sử dụng **FFmpeg** để chuyển đổi, cắt/chia, ghép, đổi khung hình và nén âm thanh/video **hoàn toàn offline trên máy tính**. Ứng dụng hỗ trợ tăng tốc phần cứng (GPU) với cơ chế tự động rơi về CPU khi cần, hiển thị tiến độ và thời gian còn lại (ETA), tự động đặt tên file đầu ra để không ghi đè file cũ và lưu cấu hình người dùng tại `~/.lo_video.json`.
 
 ---
+
+## Có gì mới trong v2.5
+
+* **Hít mép**: kéo tua, cắt mép hoặc dời clip V2/V3 tới gần mép clip, mốc hay đầu đọc thì tự dính. Nút *Hít mép* để tắt.
+* **Đánh dấu sự việc**: `M` ghim mốc kèm ghi chú; *Danh sách mốc* để nhảy tới, sửa, xoá. *Xuất đoạn đã ghim* cắt từ file gốc, không nén lại (điểm đầu có thể lệch vài giây theo khung then chốt), kèm file CSV.
+* **Phóng to khi xem** (cần libmpv): `Ctrl` + lăn chuột trên khung xem trước, hoặc nút ＋ －; kéo để dời. Không ảnh hưởng file xuất.
+* **Độ sáng / Gamma** (cần libmpv): chỉnh khi xem; tick *Áp vào file xuất* để xuất video cũng sáng như vậy (gần đúng). Không áp cho đoạn xuất từ mốc.
+
+## Có gì mới trong v2.4
+
+* **Q (Cắt trái)**: sau khi cắt, đầu đọc tự nhảy về đầu khúc còn lại.
+* **Ba đường video**: V1 (chính), V2, V3. Kéo thân clip lên V2/V3 để xếp chồng, đặt ở giây nào cũng được; kéo về V1 để chèn lại vào đường chính. Đường trên che đường dưới.
+* **Ẩn / hiện V2, V3**: bấm nút ở đầu mỗi đường. Đường ẩn mất cả hình lẫn tiếng, không vào file xuất.
+* Trong file xuất, clip V2/V3 được thu vừa khung (giữ tỉ lệ), phần không có hình vẫn thấy đường dưới; tiếng các đường được trộn chung. “Lấp khung” chỉ áp dụng cho V1.
+* Chia / Q / W / Xoá tác động lên clip V2/V3 đang chọn khi đầu đọc nằm trong clip đó; còn không thì lên V1.
+* **Giới hạn khi xem trực tiếp**: chỉ có hình và tiếng của đường trên cùng tại mỗi thời điểm. Dùng “Dựng bản xem thử” để xem đúng bản ghép.
+* File dự án cũ vẫn mở được. Dự án lưu từ v2.4 mà mở bằng bản cũ sẽ chỉ thấy V1.
+
+## Có gì mới trong v2.3
+
+* **Xem trước timeline tua tới 100x**, mpv phát liên tục. Trên 4x thì không có tiếng; trên 16x chỉ giải mã khung then chốt. Không đổi file xuất.
+* **Kéo con trỏ hoặc clip tới sát mép** thì timeline tự cuộn.
+* **Rút gọn → Tăng tốc** có thêm mức **100x**.
+* **GIF** có ô **Tối đa (MB)**, mặc định 2; nhập 0 để không giới hạn.
+* **Cơ cấu lại mã nguồn thành gói `lovideo/` gồm nhiều module nhỏ**, mỗi module một trách nhiệm (cấu hình, dựng lệnh FFmpeg, giao diện, cửa sổ chính, trình chỉnh sửa timeline, trình phát mpv) để dễ bảo trì, tìm và chỉnh sửa. **Tính năng giữ nguyên**: file khởi động vẫn là `lo_video.py` và lệnh build PyInstaller không đổi. Xem mục *Cấu trúc mã nguồn* ở cuối.
+* **Bộ kiểm thử tự động** trong thư mục `tests/` (chạy bằng `python -m unittest discover -s tests -t .`), tự tạo video mẫu nên không cần file ngoài.
+* Sửa vài lỗi nhỏ lộ ra trong lúc kiểm thử:
+  * Khung xem trước của trình chỉnh sửa có thể mất khả năng co giãn theo cửa sổ sau khi mpv được hiện lại (xảy ra tuỳ thời điểm cửa sổ được hiển thị); nay luôn theo khung chứa.
+  * Ống đọc tiến độ của FFmpeg được đóng ngay khi xong việc thay vì đợi bộ dọn rác.
 
 ## Có gì mới trong v2.2
 
@@ -23,7 +52,7 @@
 
 ## Có gì mới trong v2.1
 
-* **Xem trước timeline phát trực tiếp ngay trong cửa sổ chỉnh sửa** (nhúng bộ phát mpv, file `mpvplayer.py`):
+* **Xem trước timeline phát trực tiếp ngay trong cửa sổ chỉnh sửa** (nhúng bộ phát mpv, module `lovideo/player/mpv.py`):
   * Nút **▶ Phát / ❚❚ Dừng** (phím **Space**), đầu đọc chạy theo thời gian thực và tự cuộn theo, **Tốc độ** 0,5x–2x, **Âm lượng**.
   * Tua tức thì và chính xác từng khung hình: bấm hoặc kéo trên thước thời gian, hoặc dùng các nút nhích 0,1 / 1 giây. Kéo tua khi đang phát thì tạm dừng rồi tự phát tiếp.
   * **▶ Phát clip chọn** chỉ phát đúng clip đang chọn rồi dừng ở khung cuối của clip.
@@ -34,13 +63,13 @@
   2. Tải gói `mpv-dev-x86_64-….7z` (hoặc bản `mpv-dev-lgpl-x86_64-….7z`). **Không** chọn bản có chữ `v3` trừ khi chắc CPU hỗ trợ AVX2.
   3. Giải nén, lấy file `libmpv-2.dll`.
   4. Đặt file đó **cạnh `Lò Video.exe`** (không cần build lại), hoặc thêm `--add-binary "libmpv-2.dll;."` vào lệnh build để nhúng vào exe.
-* Không cần cài thêm gói Python nào: `mpvplayer.py` gọi thẳng libmpv bằng `ctypes`. Đặt biến môi trường `LOV_NO_MPV=1` để tắt mpv khi cần gỡ lỗi.
+* Không cần cài thêm gói Python nào: `lovideo/player/mpv.py` gọi thẳng libmpv bằng `ctypes`. Đặt biến môi trường `LOV_NO_MPV=1` để tắt mpv khi cần gỡ lỗi.
 * Lưu ý giấy phép: gói libmpv phổ biến được dựng cùng FFmpeg bản GPL nên cũng theo GPL; bản `lgpl` ít ràng buộc hơn nếu bạn định phát hành app cho người khác. Đây là thông tin tham khảo, không phải tư vấn pháp lý.
 * Nếu cửa sổ xem trước không nhận phím tắt sau khi bấm vào vùng hình, bấm vào timeline một lần để trả lại phím tắt; mọi thao tác đều có nút bấm tương ứng.
 
 ## Có gì mới trong v2.0
 
-* **Tab mới Timeline (chỉnh sửa kiểu timeline):** bấm **Mở trình chỉnh sửa timeline…** để mở cửa sổ riêng (mã nguồn tách thành file `timeline.py`). Các file đang tick ☑ trong danh sách được đưa vào timeline sẵn.
+* **Tab mới Timeline (chỉnh sửa kiểu timeline):** bấm **Mở trình chỉnh sửa timeline…** để mở cửa sổ riêng (mã nguồn ở gói `lovideo/timeline/`). Các file đang tick ☑ trong danh sách được đưa vào timeline sẵn.
   * **Kéo mép clip** để cắt đầu/đuôi, **kéo thân clip** để đổi thứ tự (thanh vàng báo chỗ sẽ thả), **kéo đầu đọc đỏ** hoặc bấm lên thước thời gian để tua.
   * **Chia (S)** tại đầu đọc, **Cắt trái (Q)** / **Cắt phải (W)** bỏ phần đầu/đuôi clip tới đầu đọc, **Xoá (Del)** (các clip sau tự dồn lên), **Hoàn tác / Làm lại** (Ctrl+Z / Ctrl+Y, 100 bước).
   * Mỗi clip có dải **ảnh thu nhỏ**; ô xem trước hiện đúng khung hình tại đầu đọc. Phím ← → nhích 0,1 giây, Shift 1 giây, Ctrl 5 giây; Ctrl + cuộn chuột hoặc nút ＋ － để thu phóng, **Vừa khít** để thấy toàn bộ.
@@ -150,7 +179,7 @@
 
 ### Cách 1: Chạy trực tiếp từ mã nguồn Python
 
-1. Tải ba file `lo_video.py`, `timeline.py` và `mpvplayer.py` (phải nằm cùng thư mục) và đặt `ffmpeg.exe` (nếu có) vào cùng một thư mục hoặc thêm FFmpeg vào `PATH`.
+1. Tải cả dự án: file `lo_video.py` và thư mục `lovideo/` (phải nằm cùng thư mục) và đặt `ffmpeg.exe` (nếu có) vào cùng một thư mục hoặc thêm FFmpeg vào `PATH`.
 2. *(Tùy chọn)* Đặt file biểu tượng `icon.ico` vào cùng thư mục tài nguyên/app nếu muốn dùng icon riêng thay cho biểu tượng nút phát mặc định.
 3. *(Tùy chọn)* Cài đặt `tkinterdnd2` để hỗ trợ kéo thả file:
 ```bash
@@ -177,9 +206,9 @@ pip install pyinstaller tkinterdnd2
 ```
 
 
-2. Đặt `lo_video.py`, `timeline.py`, `mpvplayer.py`, `ffmpeg.exe` và `icon.ico` (và `libmpv-2.dll` nếu muốn nhúng sẵn trình phát) vào cùng thư mục dự án, sau đó chạy lệnh build:
+2. Đặt `lo_video.py`, thư mục `lovideo/`, `ffmpeg.exe` và `icon.ico` (và `libmpv-2.dll` nếu muốn nhúng sẵn trình phát) vào cùng thư mục dự án, sau đó chạy lệnh build:
 ```bash
-python -m PyInstaller --noconsole --onefile --name "Lò Video" --icon "icon.ico" --collect-all tkinterdnd2 --add-binary "ffmpeg.exe;." --add-data "icon.ico;." lo_video.py
+python -m PyInstaller --noconfirm --clean --onefile --noconsole --name "Lò Video" --icon "assets\icon.ico" --collect-all tkinterdnd2 --add-binary "assets\ffmpeg.exe;." --add-binary "assets\libmpv-2.dll;." --add-data "assets\icon.ico;." lo_video.py
 
 ```
 
@@ -346,3 +375,117 @@ Mỗi tab đều có thanh công cụ quản lý danh sách đầu vào:
 
 * Bấm **Chọn vùng che…**, kéo chuột để khoanh một hoặc nhiều vùng, kéo thanh trượt để chọn khung hình thấy rõ vùng cần che.
 * **Kiểu che**: *Làm mờ*, *Mosaic (ô vuông)*, *Phủ đen*. Vùng được che suốt cả video; các file trong danh sách dùng chung các vùng đã khoanh. Xuất `*_che.mp4`.
+
+---
+
+## 4. Cấu trúc mã nguồn
+
+File khởi động `lo_video.py` chỉ gọi `lovideo.main.main()`. Toàn bộ mã nằm trong gói `lovideo/` (~5457 dòng chia thành 54 module, mỗi module một việc):
+
+```
+lo_video.py   điểm vào (chạy trực tiếp hoặc đóng gói bằng PyInstaller)
+lovideo/
+  app/(gói)                 1 dòng  Cửa sổ chính và các nhóm việc của nó (xem app/window.py).
+  app/bottom.py            81 dòng  Thanh dưới cửa sổ chính: thư mục lưu, GPU, chất lượng, chạy cùng lúc, tiến độ và các nút.
+  app/editor.py            42 dòng  Cầu nối giữa cửa sổ chính và trình chỉnh sửa timeline.
+  app/forms.py             45 dòng  Đọc các ô nhập của tab để thành tuỳ chọn có kiểm tra lỗi.
+  app/history.py          215 dòng  Lịch sử xuất file: lưu/đọc, cửa sổ Lịch sử và thao tác thử lại.
+  app/jobs.py             342 dòng  Chạy việc: bắt đầu, hàng đợi, thử GPU rồi CPU, tiến độ, huỷ, tiếng báo và vòng lặp sự kiện giao diện.
+  app/prepare.py          136 dòng  Dựng lệnh FFmpeg cho từng loại việc (mỗi loại có thể gồm nhiều bước).
+  app/system.py           139 dòng  Việc hệ thống của cửa sổ chính: mở file từ ngoài, Gửi tới, cài đặt, đọc thông tin file, dò card, thoát.
+  app/tab_logic.py        133 dòng  Hành vi riêng của từng tab: bật/tắt ô theo kiểu chọn, mẫu có sẵn, xem trước, chọn logo/vùng che.
+  app/tabs/(gói)           15 dòng  Dựng toàn bộ các tab của cửa sổ chính, chia theo nhóm trên thanh bên.
+  app/tabs/convert.py      40 dòng  Nhóm CHUYỂN ĐỔI: Âm thanh, Đổi video, Dọc/Ngang, GIF.
+  app/tabs/edit.py        168 dòng  Nhóm CHỈNH SỬA: Timeline, Ghép video, Cắt/chia, Rút gọn, Sửa & lọc, Chữ & logo, Che vùng.
+  app/tabs/send.py         15 dòng  Nhóm GỬI ĐI: Nén video.
+  app/theme.py            103 dòng  Giao diện hiện đại / cổ điển của cửa sổ chính.
+  app/window.py            69 dòng  Cửa sổ chính của Lò Video: ghép các nhóm chức năng lại thành một ứng dụng.
+  choices.py               95 dòng  Các danh sách lựa chọn hiện trong giao diện và được các bộ dựng lệnh FFmpeg dùng chung.
+  config.py                57 dòng  Thông tin app, nơi lưu cài đặt, mức chất lượng và cờ dùng chung.
+  ffmpeg/(gói)              1 dòng  Dựng lệnh FFmpeg và đọc thông tin file: thuần Python, không đụng tới giao diện.
+  ffmpeg/compose.py        81 dòng  Lệnh ghép, cắt và đổi khung hình: lấp khung, ghép nối tiếp/nhanh, cắt, dọc ↔ ngang.
+  ffmpeg/convert.py        48 dòng  Lệnh đổi định dạng, đổi nhanh không nén, và nén theo dung lượng mong muốn.
+  ffmpeg/core.py           27 dòng  Mảnh ghép cấp thấp của lệnh FFmpeg: tham số mã hoá hình/tiếng và phần đầu lệnh.
+  ffmpeg/cutting.py        27 dòng  Tính các đoạn cần cắt (một đoạn, nhiều đoạn, chia đều, chia theo độ dài).
+  ffmpeg/fixes.py          42 dòng  Sửa file lỗi, khử nhiễu, làm sáng, chống rung và rút gọn (tăng tốc / bỏ đoạn tĩnh).
+  ffmpeg/gpu.py            86 dòng  Dò card đồ hoạ dùng được, đổi lệnh nén CPU sang GPU và lập thứ tự thử.
+  ffmpeg/grid.py          183 dòng  Ghép nhiều camera lên một màn hình: chọn bố cục, dựng đồ thị lọc, tên ô, giờ quay, căn giờ, tiếng.
+  ffmpeg/overlay.py       115 dòng  Chèn lên hình: chữ, giờ quay chạy theo video, logo, và che vùng.
+  ffmpeg/probe.py         109 dòng  Đọc thông tin file (thời lượng, khung hình, tiếng), mô tả ngắn và lấy một khung hình.
+  ffmpeg/shottime.py       40 dòng  Giờ quay của video: đọc từ tên file hoặc từ giờ sửa file.
+  main.py                  32 dòng  Điểm khởi động: dựng cửa sổ Tk, tìm FFmpeg rồi chạy app.
+  optional.py              12 dòng  Thư viện tuỳ chọn: thiếu thì app vẫn chạy, chỉ mất tính năng tương ứng.
+  paths.py                 32 dòng  Đường dẫn gốc của app và các nơi tìm file đi kèm (ffmpeg.exe, icon.ico, libmpv, font.ttf).
+  player/(gói)              1 dòng  Trình phát video nhúng (libmpv) dùng cho xem trước trong trình chỉnh sửa.
+  player/mpv.py           329 dòng  Bộ phát video nhúng libmpv cho trình chỉnh sửa timeline của Lò Video.
+  timeline/(gói)            9 dòng  Trình chỉnh sửa timeline: một đường video, cắt/chia/xoá/đổi thứ tự clip, xem trước bằng mpv, xuất.
+  timeline/constants.py    24 dòng  Hằng số, bảng màu tối và cỡ chữ của trình chỉnh sửa timeline.
+  timeline/editing.py     185 dòng  Sửa timeline: kéo chuột, chia, cắt, xoá, hoàn tác, thêm clip và phím tắt.
+  timeline/export.py       32 dòng  Dựng lệnh FFmpeg xuất timeline: mỗi clip một đầu vào rồi nối bằng concat.
+  timeline/layout.py      197 dòng  Bố cục giao diện của cửa sổ chỉnh sửa: thanh trên, khung xem trước, bảng thông tin và timeline.
+  timeline/model.py       219 dòng  Dữ liệu timeline: clip, dự án (chia, cắt, xoá, đổi thứ tự, hoàn tác) và các hàm thuần liên quan.
+  timeline/playback.py    241 dòng  Xem trước: phát bằng mpv (đầu đọc chạy theo), khung hình tĩnh dự phòng và bản dựng thử.
+  timeline/projectio.py    88 dòng  Xuất video và lưu / mở dự án timeline.
+  timeline/thumbs.py      164 dòng  Ảnh thu nhỏ trên timeline: file ngắn trích cả bộ, file dài (nhiều giờ) trích theo nhu cầu.
+  timeline/view.py        268 dòng  Vẽ timeline, toạ độ, thu phóng, tua, nhảy tới giờ và thông tin clip.
+  timeline/widgets.py     135 dòng  Widget phẳng kiểu CapCut: nút, ô chọn thả xuống, thanh trượt, thanh cuộn.
+  timeline/window.py      170 dòng  Cửa sổ chỉnh sửa timeline: khởi tạo, nhận sự kiện từ luồng nền và đóng cửa sổ.
+  ui/(gói)                  1 dòng  Widget dùng chung của cửa sổ chính: danh sách file, tab, điều hướng, cửa sổ xem trước nhỏ.
+  ui/cut_preview.py       161 dòng  Cửa sổ xem từng khung hình để chọn điểm cắt (tab Cắt / chia).
+  ui/filebox.py           218 dòng  Danh sách file dùng chung cho mọi chức năng: tick chọn, thêm, sắp xếp, kéo thả, trạng thái.
+  ui/layout_preview.py     83 dòng  Cửa sổ xem thử bố cục ghép nhiều camera trước khi xuất (tab Ghép video).
+  ui/pages.py              81 dòng  Hai kiểu điều hướng chức năng: thanh bên (hiện đại) và hàng tab ngang (cổ điển).
+  ui/region_picker.py     132 dòng  Cửa sổ khoanh vùng cần che bằng chuột trên một khung hình (tab Che vùng).
+  ui/style.py               6 dòng  Bảng màu và phông của giao diện sáng ở cửa sổ chính.
+  ui/tab.py                95 dòng  Khung một chức năng: các ô tuỳ chọn riêng và hàng tuỳ chọn tự xuống dòng.
+  util.py                  87 dòng  Tiện ích nhỏ dùng chung: thời gian, tên file đầu ra, sắp xếp, mở file/thư mục.
+tests/        kiểm thử tự động (unittest)
+```
+
+### Quy tắc phụ thuộc (để không bị import vòng)
+
+* Từ trên xuống: `config`, `choices`, `util`, `paths`, `optional` (nền) → `ffmpeg/` (dựng lệnh, thuần Python, **không** đụng giao diện) → `ui/` (widget dùng chung) → `app/` (cửa sổ chính).
+* `timeline/` và `player/` độc lập với `app/`: cửa sổ chính chỉ gọi vào qua `lovideo/app/editor.py`, và trình chỉnh sửa nhận mọi thứ nó cần từ app qua đối tượng `tools`.
+* `app/window.py` ghép lớp `App` từ các *mixin* theo nhóm việc: `theme`, `tab_logic`, `system`, `editor`, `jobs`, `prepare`, `history`. Trình chỉnh sửa (`timeline/window.py`) cũng chia mixin: `layout`, `view`, `editing`, `playback`, `projectio`.
+* Thư viện tuỳ chọn (kéo thả, tiếng báo) nằm ở `optional.py` và được dùng dạng `optional.TkinterDnD`, không import thẳng tên, để `main()` đổi được khi môi trường không hỗ trợ.
+
+### Muốn sửa việc gì thì vào đâu
+
+| Việc cần làm | Nơi sửa |
+|---|---|
+| Đổi mức chất lượng, tên file cài đặt | `config.py` |
+| Thêm / đổi một lựa chọn trong danh sách thả xuống | `choices.py` |
+| Đổi cách dựng một lệnh FFmpeg (đổi, ghép, cắt, nén, GPU…) | module tương ứng trong `ffmpeg/` |
+| Ghép nhiều camera | `ffmpeg/grid.py` |
+| Chữ, logo, giờ quay, che vùng | `ffmpeg/overlay.py` |
+| Đổi giao diện một tab (nút, ô nhập) | `app/tabs/convert.py`, `edit.py` hoặc `send.py` |
+| Hành vi một tab (bật/tắt ô theo kiểu chọn, xem trước) | `app/tab_logic.py` |
+| Cách chạy việc, tiến độ, thử GPU rồi CPU, huỷ | `app/jobs.py` |
+| Việc nào dựng lệnh gì | `app/prepare.py` |
+| Thanh dưới (thư mục lưu, GPU, chất lượng, nút Bắt đầu) | `app/bottom.py` |
+| Lịch sử xuất file | `app/history.py` |
+| Cửa sổ xem trước nhỏ (chọn điểm cắt / vùng che / bố cục camera) | `ui/cut_preview.py`, `ui/region_picker.py`, `ui/layout_preview.py` |
+| Bố cục cửa sổ trình chỉnh sửa (thanh trên, xem trước, bảng thông tin) | `timeline/layout.py` |
+| Trình chỉnh sửa: vẽ, thu phóng, nhảy tới giờ | `timeline/view.py` |
+| Trình chỉnh sửa: kéo chuột, chia, cắt, phím tắt | `timeline/editing.py` |
+| Trình chỉnh sửa: phát, tua, bản dựng thử | `timeline/playback.py` |
+| Trình chỉnh sửa: xuất video, lưu / mở dự án | `timeline/projectio.py` |
+| Dữ liệu và lệnh xuất timeline | `timeline/model.py`, `timeline/export.py` |
+| Màu và cỡ chữ trình chỉnh sửa | `timeline/constants.py` |
+| Trình phát mpv | `player/mpv.py` |
+
+### Thêm một chức năng mới (ví dụ một tab mới)
+
+1. Thêm các lựa chọn cần thiết vào `choices.py`.
+2. Viết hàm dựng lệnh trong `ffmpeg/` (hàm thuần, nhận đường dẫn và tuỳ chọn, trả về danh sách lệnh) và thử bằng một test trong `tests/`.
+3. Thêm tab trong `app/tabs/` (dùng `Tab(app, book, tiêu đề, kind, gợi ý)`), và nếu có ô phụ thuộc nhau thì thêm hàm bật/tắt ở `app/tab_logic.py`.
+4. Thêm nhánh cho `kind` mới trong `app/prepare.py` (và đọc các ô nhập trong `app/jobs.py` ở hàm `start`).
+5. Thêm tên hiển thị của loại việc vào `KIND_NAMES` ở `app/history.py`.
+
+### Chạy kiểm thử
+
+```
+python -m unittest discover -s tests -t .
+```
+
+Cần `ffmpeg` trong PATH (test tự tạo video mẫu bằng bộ nguồn `lavfi`). Test giao diện cần màn hình; trên máy không có màn hình dùng `xvfb-run -a python -m unittest discover -s tests -t .`. Thiếu ffmpeg, màn hình hay libmpv thì các test tương ứng tự bỏ qua. Bộ test gồm: dựng lệnh FFmpeg (kể cả chạy thật và kiểm tra không còn viền đen khi ghép), mô hình và xuất timeline, dựng địa chỉ EDL và phát thử bằng mpv, và các kịch bản giao diện (chuyển đổi, chia / cắt / hoàn tác / xuất / lưu dự án trong trình chỉnh sửa, khung xem trước co giãn theo cửa sổ, phát bằng mpv).
