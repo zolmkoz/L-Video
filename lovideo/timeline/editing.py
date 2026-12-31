@@ -17,6 +17,8 @@ class EditMixin:
         x, y = self.tl.canvasx(e.x), e.y
         kind = self.hit(x, y)
         pr = self.project
+        if self.title_press(e):
+            return
         before = self.t
         self.resume_after = self.playing and kind[0] in ("ruler", "empty")
         if self.playing:
@@ -42,6 +44,8 @@ class EditMixin:
         self.redraw()
 
     def motion(self, e):
+        if self.title_drag:
+            return self.title_motion(e)
         d = self.drag
         if not d:
             return
@@ -174,6 +178,8 @@ class EditMixin:
         return best
 
     def release(self, e):
+        if self.title_drag:
+            return self.title_release()
         d, self.drag = self.drag, None
         self.snap_x = None
         if self.scroll_job:
@@ -259,6 +265,8 @@ class EditMixin:
         self.changed("Đã chia clip tại đầu đọc.")
 
     def op_delete(self):
+        if self.title_sel is not None and self.title_sel < len(self.titles):
+            return self.delete_title()
         if self.selected_clip() is None:
             self.status.set("Bấm chọn một clip trên timeline trước khi xoá.")
             return

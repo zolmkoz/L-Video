@@ -7,14 +7,16 @@ from pathlib import Path
 from tkinter import filedialog
 from tkinter import messagebox
 
+from lovideo.timeline.audiofx import audio_filters, clean_fx, find_model
 from lovideo.timeline.extras import Mark
+from lovideo.timeline.titles import clean_titles
 from lovideo.timeline.model import MAX_EXPORT_CLIPS, PROJECT_EXT, UPPER_TRACKS, Project, merged
 
 
 class ProjectMixin:
     """Xuất video và lưu / mở dự án."""
 
-    def export(self):
+    def export(self, output=None):
         pr = self.project
         upper = [replace(c) for c in pr.visible_upper()]
         if not pr.clips and not upper:
@@ -26,13 +28,15 @@ class ProjectMixin:
             messagebox.showerror("Quá nhiều đoạn", f"Timeline có {count} đoạn, nhiều hơn mức "
                                  f"{MAX_EXPORT_CLIPS} đoạn xuất được một lần.", parent=self)
             return
-        ok, message = self.tools.export(clips, self.shape.get(), self.side.get(), self.fit.get(), upper, self.export_look())
+        ok, message = self.tools.export(clips, self.shape.get(), self.side.get(), self.fit.get(), upper, self.export_look(),
+                                        audio_filters(self.audio_fx, find_model()),
+                                        {**(output or {"fmt": "mp4"}), "titles": list(self.titles)})
         self.status.set(message)
         if not ok:
             messagebox.showinfo("Chưa xuất được", message, parent=self)
 
     def options(self):
-        return {"shape": self.shape.get(), "side": self.side.get(), "fit": self.fit.get()}
+        return {"shape": self.shape.get(), "side": self.side.get(), "fit": self.fit.get(), "audio": dict(self.audio_fx), "titles": list(self.titles)}
 
     def save_project(self):
         if self.project.empty:
@@ -74,9 +78,14 @@ class ProjectMixin:
             value = (data.get("options") or {}).get(key)
             if value in var.values:
                 var.set(value)
+        self.audio_fx = clean_fx((data.get("options") or {}).get("audio"))
+        self.audio_changed()
+        self.refresh_audio()
         self.project = Project()
         self.project.hidden = hidden
         self.project.marks = marks
+        self.project.titles = clean_titles((data.get("options") or {}).get("titles"))
+        self.title_sel = None
         self.refresh_marks()
         self.update_eyes()
         self.pause()

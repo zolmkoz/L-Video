@@ -1,5 +1,7 @@
 """Kiểm thử trình chỉnh sửa timeline (gói lovideo.timeline): mô hình dữ liệu và xuất video."""
+import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +14,7 @@ from lovideo.ffmpeg.probe import probe, with_probe
 from lovideo.timeline import (MAX_EXPORT_CLIPS, MIN_CLIP, OUT_SHAPES, Clip, Project, canvas_size, export_cmd, flatten, fmt,
                               merged, parse_time, window_clips, window_upper)
 from lovideo.timeline.extras import Mark, mark_time, snap, zoom_pan
+from lovideo.timeline.audiofx import audio_filters, clean_fx, find_model
 from tests.helpers import FFMPEG, dominant_color, media, need_ffmpeg
 
 TOOLS = SimpleNamespace(base_cmd=base_cmd, h264=h264, fit_filter=fit_filter)
@@ -182,6 +185,33 @@ class ExtrasTests(unittest.TestCase):
         self.assertEqual(zoom, 2.0)
         self.assertAlmostEqual((600 - 320) / (640 * 2) - pan[0], (600 - 320) / 640)
         self.assertEqual(zoom_pan(zoom, pan, 0.1, (0, 0), (640, 360), (640, 360)), (1.0, (0.0, 0.0)))
+
+
+@need_ffmpeg
+class AudioFxTests(unittest.TestCase):
+    def test_denoise_lowers_noise_and_norm_hits_target(self):
+        folder = Path(tempfile.mkdtemp(prefix="lov_af_"))
+        self.addCleanup(shutil.rmtree, folder, True)
+        src, out = folder / "noise.mp4", folder / "out.mp4"
+        subprocess.run([FFMPEG, "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=320x180:d=8",
+                        "-f", "lavfi", "-i", "anoisesrc=d=8:a=0.1:r=48000", "-pix_fmt", "yuv420p",
+                        "-shortest", str(src)], check=True)
+        info = probe(FFMPEG, src)
+        one = [Clip(src, 0, 8, info["dur"], info["w"], info["h"], str(info["fps"]), True)]
+
+        def level(fx):
+            out.unlink(missing_ok=True)
+            cmd, _ = export_cmd(TOOLS, FFMPEG, one, out, (320, 180), FIT_MODES[3], Q,
+                                sound_fx=audio_filters(clean_fx(fx), find_model()))
+            r = subprocess.run(with_probe(cmd), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            self.assertEqual(r.returncode, 0, r.stderr[-600:])
+            r = subprocess.run([FFMPEG, "-i", str(out), "-af", "volumedetect", "-vn", "-f", "null", "-"],
+                               capture_output=True, text=True)
+            return float(r.stderr.split("mean_volume:")[1].split()[0])
+
+        plain = level({})
+        self.assertLess(level({"denoise": True}), plain - 10)
+        self.assertNotAlmostEqual(level({"norm": True, "lufs": -23}), level({"norm": True, "lufs": -11}), delta=6)
 
 
 class ExportCommandTests(unittest.TestCase):

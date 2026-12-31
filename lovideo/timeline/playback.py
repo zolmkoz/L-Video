@@ -10,6 +10,7 @@ from pathlib import Path
 
 from lovideo.player import mpv
 from lovideo.config import NO_WINDOW
+from lovideo.timeline.audiofx import audio_filters, find_model
 from lovideo.timeline.constants import (FAST_ABOVE, KEYFRAME_ABOVE, FILLER_SECONDS, LIVE_PROXY_SECONDS, MUTED,
                                         PROXY_Q)
 from lovideo.timeline.export import export_cmd
@@ -81,7 +82,7 @@ class PlaybackMixin:
             self.mpv_frame = None
             for widget in (self.play_btn, self.speed, self.vol):
                 widget.config(state="disabled")
-            self.hint.config(text=f"Không dùng được libmpv ({err}). Xem trước bằng khung hình tĩnh.")
+            self.status.set(f"Không dùng được libmpv ({err}). Xem trước bằng khung hình tĩnh.")
             return
         self.apply_volume(self.vol.get())
         self.tick_job = self.after(40, self.tick)
@@ -307,7 +308,9 @@ class PlaybackMixin:
             self.play_no += 1
             out = Path(self.work.name) / f"play_{self.play_no}.mp4"
             cmd, total = export_cmd(self.tools, self.tools.ffmpeg, clips, out, canvas,
-                                    self.fit.get(), PROXY_Q, upper)
+                                    self.fit.get(), PROXY_Q, upper,
+                                    sound_fx=audio_filters(self.audio_fx, find_model()),
+                                    output={"fmt": "mp4", "titles": list(self.titles)})
         except ValueError as err:
             self.status.set(str(err))
             return

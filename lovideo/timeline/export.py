@@ -1,10 +1,12 @@
 """Dựng lệnh FFmpeg xuất timeline: nối đường chính bằng concat rồi chồng V2, V3 lên trên."""
 
 from lovideo.timeline.extras import look_filter
+from lovideo.timeline.output import apply_output
+from lovideo.timeline.titles import draw_titles
 from lovideo.timeline.model import MAX_EXPORT_CLIPS, merged
 
 
-def export_cmd(tools, ffmpeg, clips, out, canvas, fit, q, upper=(), look=None):
+def export_cmd(tools, ffmpeg, clips, out, canvas, fit, q, upper=(), look=None, sound_fx="", output=None):
     """Lệnh FFmpeg xuất timeline: mỗi clip là một đầu vào (-ss/-t), đường chính nối bằng concat.
     `upper` là các clip V2, V3 đang hiện (đường thấp trước): hình được thu vừa khung, giữ tỉ lệ, phần
     ngoài hình trong suốt; tiếng được trộn chung. Trả về (lệnh, tổng thời lượng)."""
@@ -64,6 +66,11 @@ def export_cmd(tools, ffmpeg, clips, out, canvas, fit, q, upper=(), look=None):
     if look:  # sáng / gamma đã chọn ở khung xem trước
         parts.append(f"[v]{look_filter(look)}[lv]")
         final = "[lv]"
-    cmd += ["-filter_complex", ";".join(parts), "-map", final, "-map", "[a]",
-            *tools.h264(q), str(out)]
+    heard = "[a]"
+    if sound_fx:  # khử ồn / chuẩn âm lượng trên tiếng đã trộn
+        parts.append(f"[a]{sound_fx}[fa]")
+        heard = "[fa]"
+    final = draw_titles(parts, final, (output or {}).get("titles"), w, h)
+    tail = apply_output(parts, final, heard, total, q, tools.h264, output or {"fmt": "mp4"})
+    cmd += ["-filter_complex", ";".join(parts), *tail, str(out)]
     return cmd, total

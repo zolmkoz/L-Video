@@ -31,11 +31,18 @@ class Choice:
                                     width=width, cursor="hand2")
         menu = tk.Menu(self.widget, tearoff=0, bg=PANEL2, fg=TEXT, activebackground=ACCENT_D,
                        activeforeground="white", bd=0, relief="flat", font=FONT)
-        for value in self.values:
-            menu.add_command(label=value, command=lambda v=value: self.pick(v))
+        self.menu = menu
+        self.set_values(self.values)
         self.widget.config(menu=menu)
         self.var.trace_add("write", lambda *a: self.show())
         self.show()
+
+    def set_values(self, values):
+        """Thay danh sách lựa chọn trong menu."""
+        self.values = list(values)
+        self.menu.delete(0, "end")
+        for value in self.values:
+            self.menu.add_command(label=value, command=lambda v=value: self.pick(v))
 
     def show(self):
         self.widget.config(text=f"{self.var.get()}  ▾")

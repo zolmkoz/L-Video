@@ -4,7 +4,7 @@ import math
 import tkinter as tk
 
 from lovideo.timeline.constants import (
-    ACCENT, CLIP_BG, FONT, GRAINS, MAX_PPS, MIN_PPS, MUTED, RULER_BG, TICK_STEPS, TRACK_BAND,
+    ACCENT, CLIP_BG, FONT, GRAINS, MAX_PPS, MIN_PPS, MUTED, RULER_BG, TEXT, TICK_STEPS, TRACK_BAND,
 )
 from lovideo.timeline.model import UPPER_TRACKS, canvas_size, fmt, parse_time
 
@@ -20,14 +20,26 @@ class ViewMixin:
         pr = self.project
         return [(self.X(s), self.X(s + c.dur)) for s, c in zip(pr.lane_starts(track), pr.lane(track))]
 
+    def expanded(self, track):
+        """V1 luôn cao đủ; V2, V3 ở chế độ tự động chỉ cao khi có clip và không bị ẩn."""
+        if not track or self.track_mode != "Tự động":
+            return not track or self.track_mode == "Mở"
+        return bool(self.project.lane(track)) and track not in self.project.hidden
+
+    def lane_h(self, track):
+        return self.TRACK if self.expanded(track) else self.SLIM
+
     def track_top(self, track):
         """Toạ độ y của mép trên một đường: V3 trên cùng, V1 dưới cùng."""
-        return (self.RULER + 6 + (2 - track) * (self.TRACK + self.GAP)) * self.k
+        above = sum(self.lane_h(t) + self.GAP for t in range(2, track, -1))
+        return (self.RULER + 6 + above) * self.k
 
     def track_at(self, y):
         """Đường ứng với toạ độ y (kẹp vào V1…V3)."""
-        row = int((y / self.k - self.RULER - 6 + self.GAP / 2) // (self.TRACK + self.GAP))
-        return 2 - min(max(row, 0), 2)
+        for track in (2, 1):
+            if y < self.track_top(track) + (self.lane_h(track) + self.GAP / 2) * self.k:
+                return track
+        return 0
 
     def time_at(self, x):
         return (x - self.PAD * self.k) / self.pps
@@ -68,7 +80,7 @@ class ViewMixin:
         c.configure(scrollregion=(0, 0, width, vh))
         self.drawn_lo = c.canvasx(0)
         lo, hi = self.drawn_lo, c.canvasx(vw)
-        ruler, track_h = self.RULER * k, self.TRACK * k
+        ruler = self.RULER * k
         c.create_rectangle(lo, 0, hi, ruler, fill=RULER_BG, outline="")
         step = self.tick_step(self.pps, k)
         t = max(int(self.time_at(lo) / step) - 1, 0) * step
@@ -80,12 +92,16 @@ class ViewMixin:
             t += step
         self.thumbs.begin_frame()
         for track in (0, *UPPER_TRACKS):
-            top = self.track_top(track)
+            top, track_h = self.track_top(track), self.lane_h(track) * k
             c.create_rectangle(lo, top - 1, hi, top + track_h + 1, fill=TRACK_BAND, outline="")
             for i, ((x0, x1), clip) in enumerate(zip(self.spans(track), pr.lane(track))):
                 if x1 < lo - 2 or x0 > hi + 2:
                     continue
-                self.draw_clip(i, clip, x0, x1, top, track_h, lo, hi)
+                if self.expanded(track):
+                    self.draw_clip(i, clip, x0, x1, top, track_h, lo, hi)
+                else:  # đường thu gọn: chỉ vẽ dải màu, vẫn bấm và kéo được
+                    c.create_rectangle(max(x0, lo - 4), top, min(x1, hi + 4), top + track_h, fill=CLIP_BG,
+                                       outline="white" if i == self.sel and track == self.sel_track else "#0a3b3e")
                 if track in pr.hidden:  # đường ẩn: phủ mờ
                     c.create_rectangle(max(x0, lo - 4), top, min(x1, hi + 4), top + track_h,
                                        fill="black", outline="", stipple="gray75")
@@ -93,10 +109,14 @@ class ViewMixin:
         d = self.drag
         if d and d["kind"] == "move" and d["moved"]:
             gx, top, w = d["gx"], self.track_top(d["to"]), d["x1"] - d["x0"]
+            track_h = self.lane_h(d["to"]) * k
             c.create_line(gx, top - 3, gx, top + track_h + 3, fill=ACCENT, width=3)
             gl = gx if d["to"] else d["mx"] - d["grab"]  # V2, V3: bóng nằm đúng chỗ sẽ đặt
             c.create_rectangle(gl, top, gl + w, top + track_h, outline=ACCENT, width=2,
                                fill=ACCENT, stipple="gray25")
+        self.sync_lanes()
+        self.draw_title_lane(c)
+        self.apply_titles()
         for at, _ in self.sorted_marks():  # cờ vàng: mốc sự việc
             if at is not None and lo - 8 <= self.X(at) <= hi + 8:
                 mx = self.X(at)
@@ -109,6 +129,50 @@ class ViewMixin:
         c.create_polygon(px - 6 * k, 0, px + 6 * k, 0, px, 10 * k, fill="white", outline="", tags="ph")
         self.ph_x = px
         self.set_clock()
+
+    def sync_lanes(self):
+        """Khi chiều cao đường đổi: xếp lại nhãn bên trái và chỉnh timeline vừa khít nội dung."""
+        sig = (self.expanded(1), self.expanded(2))
+        if sig == self.lane_sig:
+            return
+        self.lane_sig, k = sig, self.k
+        for track, widget in self.lane_labels.items():
+            widget.place_configure(y=int(self.track_top(track) + self.lane_h(track) * k / 2))
+        self.title_label.place_configure(y=int(self.title_top(1) + 7 * k))
+        self.after(80, self.fit_timeline)
+
+    def fit_timeline(self):
+        """Cho timeline cao vừa đủ, phần còn lại dành hết cho khung xem trước."""
+        if self.closing:
+            return
+        self.update_idletasks()
+        if self.tl.winfo_height() <= 1:  # cửa sổ chưa hiện xong
+            self.after(80, self.fit_timeline)
+            return
+        chrome = self.low.winfo_height() - self.tl.winfo_height()
+        need = int(chrome + self.title_top(0) + 18 * self.k)
+        y = self.vsplit.winfo_height() - need - int(self.vsplit.cget("sashwidth"))
+        self.vsplit.sash_place(0, 0, max(y, int(260 * self.k)))
+
+    def set_track_mode(self, mode=None):
+        self.track_mode = self.track_box.get()
+        self.redraw()
+
+    def toggle_look(self):
+        if self.look.winfo_ismapped():
+            self.look.pack_forget()
+            self.look_btn.config(fg=TEXT)
+        else:
+            self.look.pack(fill="x", padx=12, pady=(2, 6), after=self.bar)
+            self.look_btn.config(fg=ACCENT)
+
+    def toggle_props(self):
+        if str(self.props) in map(str, self.hsplit.panes()):
+            self.hsplit.forget(self.props)
+            self.props_btn.config(text="Hiện bảng")
+        else:
+            self.hsplit.add(self.props, minsize=int(220 * self.k), width=int(270 * self.k), stretch="never")
+            self.props_btn.config(text="Ẩn bảng")
 
     def draw_clip(self, i, clip, x0, x1, y, h, lo, hi):
         c, k, th = self.tl, self.k, self.thumbs

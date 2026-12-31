@@ -77,6 +77,7 @@ class Project:
         self.upper = []  # clip của V2, V3
         self.hidden = set()  # các đường đang ẩn (chỉ 1, 2)
         self.marks = []  # mốc sự việc (extras.Mark)
+        self.titles = []  # chữ / logo / giờ quay (dict, chỉ thay chứ không sửa tại chỗ)
         self.undo_stack, self.redo_stack = [], []
 
     @property
@@ -127,7 +128,7 @@ class Project:
             at += c.dur
 
     def snapshot(self):
-        return [replace(c) for c in self.clips], [replace(c) for c in self.upper], list(self.marks)
+        return [replace(c) for c in self.clips], [replace(c) for c in self.upper], list(self.marks), list(self.titles)
 
     def checkpoint(self):
         """Ghi lại trạng thái hiện tại để hoàn tác được. Gọi một lần trước khi bắt đầu sửa."""
@@ -139,14 +140,14 @@ class Project:
         if not self.undo_stack:
             return False
         self.redo_stack.append(self.snapshot())
-        self.clips, self.upper, self.marks = self.undo_stack.pop()
+        self.clips, self.upper, self.marks, self.titles = self.undo_stack.pop()
         return True
 
     def redo(self):
         if not self.redo_stack:
             return False
         self.undo_stack.append(self.snapshot())
-        self.clips, self.upper, self.marks = self.redo_stack.pop()
+        self.clips, self.upper, self.marks, self.titles = self.redo_stack.pop()
         return True
 
     def add(self, clip):

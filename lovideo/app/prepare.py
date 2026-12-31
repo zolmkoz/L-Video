@@ -28,11 +28,11 @@ class PrepareMixin:
         infos = [probe(self.ffmpeg, f) for f in group]
         ext = src.suffix.lstrip(".")
         if kind == "edit":
-            out = output_path(folder, src.stem + "_bientap", "mp4")
+            out = output_path(folder, src.stem + "_bientap", opt["output"]["fmt"])
             canvas = timeline.canvas_size(opt["shape"], opt["side"], (opt["clips"] or opt["upper"])[0])
             cmd, total = timeline.export_cmd(
                 SimpleNamespace(base_cmd=base_cmd, h264=h264, fit_filter=fit_filter),
-                self.ffmpeg, opt["clips"], out, canvas, opt["fit"], q, opt["upper"], opt["look"])
+                self.ffmpeg, opt["clips"], out, canvas, opt["fit"], q, opt["upper"], opt["look"], opt["sound_fx"], opt["output"])
             return [(cmd, out, total)]
         if kind == "cut":
             spans = cut_spans(opt, infos[0]["dur"])

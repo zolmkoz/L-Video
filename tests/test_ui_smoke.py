@@ -245,6 +245,73 @@ class EditorFlowMixin:
             self.assertEqual(ed.vzoom, 1.0)
         self.close_editor(ed)
 
+    def test_audio_panel_applies_to_preview_and_export(self):
+        ed = self.open_editor()
+        ed.open_audio()
+        ed.set_audio(denoise=True)
+        ed.set_audio(lufs=-16, norm=True)
+        if ed.player:
+            self.assertIn("arnndn", ed.player.get("af") or "")
+            ed.set_time(0.0)
+            ed.toggle_play()
+            self.pump(1.5)
+            self.assertGreater(ed.t, 0.5)  # bộ lọc không làm đứng phát
+            ed.pause()
+        ed.export()
+        self.assertTrue(self.until(lambda: str(self.app.go["state"]) != "disabled", 90))
+        self.assertTrue(list(self.out.glob("*_bientap*.mp4")), self.app.status.get())
+        ed.set_audio(denoise=False, norm=False)
+        self.close_editor(ed)
+
+    def test_export_other_kinds(self):
+        ed = self.open_editor()
+        for fmt, mb in (("mp3", None), ("gif", None), ("webm", None), ("mp4", 0.5)):
+            before = set(self.out.iterdir())
+            ed.export({"fmt": fmt, "mb": mb})
+            self.assertTrue(self.until(lambda: str(self.app.go["state"]) != "disabled", 90))
+            new = [p for p in set(self.out.iterdir()) - before if p.suffix == "." + fmt]
+            self.assertTrue(new and new[0].stat().st_size > 0, (fmt, self.app.status.get()))
+        ed.open_export()
+        self.close_editor(ed)
+
+    def test_titles_export(self):
+        ed = self.open_editor()
+        logo = self.out / "logo.ppm"
+        logo.write_bytes(b"P6 32 32 255\n" + b"\xff" * 32 * 32 * 3)
+        from lovideo.choices import LOGO_XY, TEXT_XY
+        base = {"start": 0, "end": 3, "pos": next(iter(TEXT_XY))}
+        ed.titles = [{**base, "kind": "Chữ", "value": "Cổng số 1: 100%"},
+                     {**base, "kind": "Giờ quay", "value": "31/12/2026 14:30:00"},
+                     {**base, "kind": "Logo", "value": str(logo), "pos": next(iter(LOGO_XY))}]
+        ed.open_titles()
+        before = set(self.out.iterdir())
+        ed.export()
+        self.assertTrue(self.until(lambda: str(self.app.go["state"]) != "disabled", 90))
+        self.assertTrue(set(self.out.iterdir()) - before, self.app.status.get())
+        self.close_editor(ed)
+
+    def test_title_layers_drag_edit_delete_undo(self):
+        ed = self.open_editor()
+        from lovideo.choices import TEXT_XY
+        ed.project.titles.append({"kind": "Chữ", "value": "a", "pos": next(iter(TEXT_XY)),
+                                  "start": 1.0, "end": 4.0, "layer": 0})
+        ed.toggle_snap()
+        ed.update()
+        x = ed.X(2.5) - ed.tl.canvasx(0)
+        ed.press(SimpleNamespace(x=x, y=ed.title_top(0) + 5))
+        to = SimpleNamespace(x=x + 2 * ed.pps, y=ed.title_top(2) + 5)
+        ed.motion(to)
+        ed.release(to)
+        t = ed.titles[0]
+        self.assertAlmostEqual(t["start"], 3.0, delta=0.05)
+        self.assertEqual(t["layer"], 2)
+        ed.open_titles(0)
+        ed.op_delete()
+        self.assertEqual(ed.titles, [])
+        ed.op_undo()
+        self.assertEqual(len(ed.titles), 1)
+        self.close_editor(ed)
+
     def test_preview_area_follows_window_size(self):
         ed = self.open_editor()
         self.pump(0.5)

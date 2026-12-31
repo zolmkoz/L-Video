@@ -27,7 +27,7 @@ class EditorMixin:
             self.root, tools, self.box.checked_files(),
             on_close=lambda: setattr(self, "editor", None))
 
-    def export_timeline(self, clips, shape, side, fit, upper=(), look=None):
+    def export_timeline(self, clips, shape, side, fit, upper=(), look=None, sound_fx="", output=None):
         """Nhận timeline từ cửa sổ chỉnh sửa và xuất bằng chung hệ thống xử lý của app
         (tiến độ, card đồ hoạ, lịch sử, huỷ). Trả về (ok, thông báo)."""
         if str(self.go.cget("state")) == "disabled":
@@ -35,7 +35,7 @@ class EditorMixin:
         files = list(dict.fromkeys(c.path for c in [*clips, *upper]))
         opt = {"kind": "edit", "folder": self.folder.get(), "fmt": "mp4", "size": SIZES[0],
                "start": 0, "length": 5, "q": QUALITY[self.quality.get()],
-               "clips": list(clips), "upper": list(upper), "look": look, "shape": shape, "side": side, "fit": fit}
+               "clips": list(clips), "upper": list(upper), "look": look, "sound_fx": sound_fx, "output": output or {"fmt": "mp4"}, "shape": shape, "side": side, "fit": fit}
         self.launch(self.edit_tab, files, opt)
         self.root.deiconify()
         self.root.lift()

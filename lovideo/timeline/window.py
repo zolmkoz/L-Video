@@ -8,24 +8,27 @@ import tkinter as tk
 from tkinter import messagebox
 
 from lovideo.player import mpv
+from lovideo.timeline.audiofx import DEFAULTS, AudioMixin
 from lovideo.timeline.constants import MUTED
 from lovideo.timeline.editing import EditMixin
 from lovideo.timeline.layout import LayoutMixin
 from lovideo.timeline.marks import MarkMixin
+from lovideo.timeline.output import OutputMixin
 from lovideo.timeline.model import Clip, MIN_CLIP, Project, fmt
 from lovideo.timeline.playback import PlaybackMixin
 from lovideo.timeline.projectio import ProjectMixin
 from lovideo.timeline.thumbs import Thumbs
+from lovideo.timeline.titles import TitleMixin
 from lovideo.timeline.view import ViewMixin
 from lovideo.timeline.zoomview import ZoomMixin
 from lovideo.util import open_file
 
 
-class TimelineWindow(LayoutMixin, ViewMixin, EditMixin, PlaybackMixin, ProjectMixin, MarkMixin, ZoomMixin,
+class TimelineWindow(LayoutMixin, ViewMixin, EditMixin, PlaybackMixin, ProjectMixin, MarkMixin, ZoomMixin, AudioMixin, OutputMixin, TitleMixin,
                      tk.Toplevel):
     """Cửa sổ chỉnh sửa. `tools` do app cung cấp: ffmpeg, probe, probe_opts, frame, base_cmd, h264, fit_filter, FIT_MODES,
     export(clips, shape, side, fit) -> (ok, thông báo), tuỳ chọn open_file."""
-    RULER, TRACK, GAP, EDGE, PAD = 22, 46, 4, 7, 12
+    RULER, TRACK, SLIM, GAP, EDGE, PAD = 22, 46, 20, 4, 7, 12
 
     def __init__(self, parent, tools, files=(), on_close=None):
         super().__init__(parent)
@@ -37,7 +40,7 @@ class TimelineWindow(LayoutMixin, ViewMixin, EditMixin, PlaybackMixin, ProjectMi
         self.geometry(f"{w}x{h}+{max((sw - w) // 2, 0)}+{max((sh - h) // 3, 0)}")
         self.minsize(min(int(960 * k), sw - 40), min(int(620 * k), sh - 90))
         self.PW, self.PH = 640, 360  # cỡ khung xem trước, cập nhật theo cửa sổ
-        self.H = int((self.RULER + 3 * self.TRACK + 2 * self.GAP + 12) * k)
+        self.H = int((self.RULER + 3 * self.TRACK + 3 * self.GAP + 61) * k)
         self.project = Project()
         self.sel, self.t, self.pps, self.dirty, self.file = None, 0.0, 30.0, False, None
         self.sel_track, self.filler = 0, None  # đường của clip đang chọn; video đen lấp khoảng trống
@@ -59,6 +62,8 @@ class TimelineWindow(LayoutMixin, ViewMixin, EditMixin, PlaybackMixin, ProjectMi
         self.before_var, self.after_var = tk.StringVar(self, "10"), tk.StringVar(self, "20")
         self.vzoom, self.vpan, self.pan_from = 1.0, (0.0, 0.0), None
         self.look_on_export = tk.BooleanVar(self, False)
+        self.audio_fx, self.audio_win = dict(DEFAULTS), None
+        self.track_mode, self.lane_sig = "Tự động", None  # cách hiện V2, V3
         self.build()
         self.init_player()
         self.protocol("WM_DELETE_WINDOW", self.close)
