@@ -7,6 +7,7 @@ import tkinter as tk
 from datetime import datetime, timedelta
 
 from lovideo.config import NO_WINDOW
+from lovideo.timeline.clockocr import OcrClockMixin
 from lovideo.timeline.constants import ACCENT, BG, FONT, FONT_B, MUTED, PANEL2, TEXT
 from lovideo.timeline.widgets import flat_button
 
@@ -62,7 +63,7 @@ def parse_command(text):
     return first, last + DAY if last <= first else last  # qua nửa đêm
 
 
-class ClockMixin:
+class ClockMixin(OcrClockMixin):
     def open_clock(self):
         win = self.dock()
         win.title("Cắt theo giờ trên video")
@@ -87,6 +88,7 @@ class ClockMixin:
         def reply(message):
             answer.config(text=message)
 
+        self.ocr_buttons(win, command, reply)
         tk.Label(win, text="3. Xuất nhiều đoạn: mỗi dòng một khung giờ. Mỗi đoạn thành một file đặt tên theo giờ.",
                  bg=BG, fg=MUTED, font=FONT, anchor="w", justify="left",
                  wraplength=int(330 * self.k)).pack(fill="x", padx=12, pady=(4, 4), before=answer)

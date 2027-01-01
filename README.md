@@ -163,6 +163,7 @@ py -3.14 -m PyInstaller --noconfirm --clean --onefile --noconsole `
   --add-data "assets\icon.ico;." `
   --add-binary "assets\ffmpeg.exe;." `
   --add-binary "assets\libmpv-2.dll;." `
+  --add-data "assets\ocr_rec.onnx;." `
   lo_video.py
 ```
 
