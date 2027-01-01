@@ -13,6 +13,7 @@ from lovideo.timeline.constants import MUTED
 from lovideo.timeline.editing import EditMixin
 from lovideo.timeline.layout import LayoutMixin
 from lovideo.timeline.marks import MarkMixin
+from lovideo.timeline.media import MediaMixin
 from lovideo.timeline.output import OutputMixin
 from lovideo.timeline.model import Clip, MIN_CLIP, Project, fmt
 from lovideo.timeline.playback import PlaybackMixin
@@ -20,15 +21,20 @@ from lovideo.timeline.projectio import ProjectMixin
 from lovideo.timeline.thumbs import Thumbs
 from lovideo.timeline.titles import TitleMixin
 from lovideo.timeline.view import ViewMixin
+from lovideo.timeline.motion import MotionMixin
+from lovideo.timeline.detect import DetectMixin
+from lovideo.timeline.boxes import BoxMixin
+from lovideo.timeline.dock import DockMixin
+from lovideo.timeline.clockcut import ClockMixin
 from lovideo.timeline.zoomview import ZoomMixin
 from lovideo.util import open_file
 
 
-class TimelineWindow(LayoutMixin, ViewMixin, EditMixin, PlaybackMixin, ProjectMixin, MarkMixin, ZoomMixin, AudioMixin, OutputMixin, TitleMixin,
+class TimelineWindow(MediaMixin, LayoutMixin, ViewMixin, EditMixin, PlaybackMixin, ProjectMixin, MarkMixin, ZoomMixin, AudioMixin, OutputMixin, TitleMixin, MotionMixin, DetectMixin, BoxMixin, DockMixin, ClockMixin,
                      tk.Toplevel):
     """Cửa sổ chỉnh sửa. `tools` do app cung cấp: ffmpeg, probe, probe_opts, frame, base_cmd, h264, fit_filter, FIT_MODES,
     export(clips, shape, side, fit) -> (ok, thông báo), tuỳ chọn open_file."""
-    RULER, TRACK, SLIM, GAP, EDGE, PAD = 22, 46, 20, 4, 7, 12
+    RULER, TRACK, GAP, EDGE, PAD = 26, 56, 6, 7, 12
 
     def __init__(self, parent, tools, files=(), on_close=None):
         super().__init__(parent)
@@ -63,8 +69,11 @@ class TimelineWindow(LayoutMixin, ViewMixin, EditMixin, PlaybackMixin, ProjectMi
         self.vzoom, self.vpan, self.pan_from = 1.0, (0.0, 0.0), None
         self.look_on_export = tk.BooleanVar(self, False)
         self.audio_fx, self.audio_win = dict(DEFAULTS), None
-        self.track_mode, self.lane_sig = "Tự động", None  # cách hiện V2, V3
+        self.file_drag, self.lane_sig = False, None  # V2, V3 chỉ hiện khi cần
+        self.clocks = {}  # file → giờ trong ngày tại giây 0
+        self.ranges_text, self.range_start, self.range_box = "", None, None
         self.build()
+        self.setup_drop()
         self.init_player()
         self.protocol("WM_DELETE_WINDOW", self.close)
         threading.Thread(target=self.frame_loop, daemon=True).start()
@@ -113,8 +122,12 @@ class TimelineWindow(LayoutMixin, ViewMixin, EditMixin, PlaybackMixin, ProjectMi
                     a, b = 0.0, info["dur"]
                 clip = Clip(p, a, b, info["dur"], info["w"], info["h"], str(info["fps"]),
                             bool(info["audio"]))
-                if place:  # mở dự án: trả clip về đúng V2/V3
-                    clip.track, clip.start = place
+                if place:  # mở dự án hoặc thả file: đặt vào V2/V3
+                    clip.track, clip.start, *dropped = place
+                    if dropped:  # kéo thả: ghi vào hoàn tác, tránh đè clip khác
+                        self.project.checkpoint()
+                        self.dirty = True
+                        clip.start = self.project.free_start(clip.track, clip.start, clip.dur)
                     self.project.upper.append(clip)
                 elif undoable:
                     self.project.add(clip)
@@ -132,6 +145,12 @@ class TimelineWindow(LayoutMixin, ViewMixin, EditMixin, PlaybackMixin, ProjectMi
                 self.update_info()
                 self.refresh_marks()
                 self.seek_later()
+            elif kind == "ai_boxes":
+                self.show_boxes(data)
+            elif kind == "motion_step":
+                self.status.set(data)
+            elif kind == "motion_done":
+                self.finish_motion(*data)
             elif kind == "marks_done":
                 count, failed, folder = data
                 self.marks_busy = False

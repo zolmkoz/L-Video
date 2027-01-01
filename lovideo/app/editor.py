@@ -18,6 +18,7 @@ class EditorMixin:
         if self.editor is not None and self.editor.winfo_exists():
             self.editor.deiconify()
             self.editor.lift()
+            self.root.withdraw()
             return
         tools = SimpleNamespace(
             ffmpeg=self.ffmpeg, probe=probe, probe_opts=PROBE_OPTS, frame=frame_png,
@@ -25,7 +26,13 @@ class EditorMixin:
             export=self.export_timeline, ticked=self.box.checked_files)
         self.editor = timeline.TimelineWindow(
             self.root, tools, self.box.checked_files(),
-            on_close=lambda: setattr(self, "editor", None))
+            on_close=self.editor_closed)
+        self.root.withdraw()  # đang dựng thì ẩn trang chủ
+
+    def editor_closed(self):
+        self.editor = None
+        self.root.deiconify()
+        self.root.lift()
 
     def export_timeline(self, clips, shape, side, fit, upper=(), look=None, sound_fx="", output=None):
         """Nhận timeline từ cửa sổ chỉnh sửa và xuất bằng chung hệ thống xử lý của app

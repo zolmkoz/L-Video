@@ -2,6 +2,7 @@
 
 import tkinter as tk
 
+from lovideo.timeline.motion import LEVELS
 from lovideo.timeline.constants import (PLAY_SPEEDS, 
     ACCENT, BG, CANVAS_BG, EDGE, FONT, FONT_B, FONT_BIG, MUTED, PANEL, PANEL2, TEXT,
 )
@@ -24,33 +25,43 @@ class LayoutMixin:
                  wraplength=int(1100 * k)).pack(side="bottom", fill="x", padx=10, pady=(3, 5))
 
         # ---- thanh trên cùng
-        top = tk.Frame(shell, bg=PANEL, height=int(42 * k))
-        top.pack(side="top", fill="x")
+        top = tk.Frame(shell, bg=PANEL, height=int(54 * k))
+        top.pack(side="top", fill="x", padx=6, pady=(6, 0))
+        top.rounded = True
         top.pack_propagate(False)
-        for text, command in (("+ Thêm clip…", self.add_dialog), ("Thêm file đã tick", self.add_ticked)):
-            flat_button(top, text, command).pack(side="left", padx=(8, 0), pady=7)
-        tk.Frame(top, bg=EDGE, width=1).pack(side="left", fill="y", padx=12, pady=10)
-        for text, command in (("Mở dự án…", self.open_project), ("Lưu dự án…", self.save_project)):
-            flat_button(top, text, command).pack(side="left", padx=(0, 6), pady=7)
+        for text, command in (("Tệp", self.toggle_media), ("Âm thanh", self.open_audio),
+                              ("Chữ & logo", self.open_titles),
+                              ("Nhận dạng AI", self.open_detect),
+                              ("Cắt theo giờ", self.open_clock)):
+            tab = flat_button(top, text, command, pady=2)
+            tab.config(bg=PANEL)
+            tab.icon_top = True
+            tab.pack(side="left", padx=(8, 0), pady=3)
+            if text == "Âm thanh":
+                self.audio_btn = tab
         self.export_btn = flat_button(top, "Xuất…", self.open_export, accent=True, padx=20)
         self.export_btn.pack(side="right", padx=10, pady=6)
-        self.audio_btn = flat_button(top, "Âm thanh", self.open_audio)
-        self.audio_btn.pack(side="right", pady=7)
-        flat_button(top, "Chữ & logo", self.open_titles).pack(side="right", padx=6, pady=7)
         self.props_btn = flat_button(top, "Ẩn bảng", self.toggle_props)
         self.props_btn.pack(side="right", pady=7)
+        for text, command in (("Lưu dự án", self.save_project), ("Mở dự án", self.open_project)):
+            button = flat_button(top, text, command)
+            button.icon_only = True
+            button.pack(side="right", padx=(0, 6), pady=7)
 
         # ---- vùng giữa: xem trước (rộng) | thông tin (hẹp); và timeline bên dưới
-        self.vsplit = tk.PanedWindow(shell, orient="vertical", sashwidth=5, sashrelief="flat", bd=0,
+        self.vsplit = tk.PanedWindow(shell, orient="vertical", sashwidth=6, sashrelief="flat", bd=0,
                                      bg=BG, opaqueresize=True)
-        self.vsplit.pack(fill="both", expand=True)
-        self.hsplit = tk.PanedWindow(self.vsplit, orient="horizontal", sashwidth=5, sashrelief="flat",
+        self.vsplit.pack(padx=6, pady=6, fill="both", expand=True)
+        self.hsplit = tk.PanedWindow(self.vsplit, orient="horizontal", sashwidth=6, sashrelief="flat",
                                      bd=0, bg=BG, opaqueresize=True)
         self.vsplit.add(self.hsplit, minsize=int(260 * k), stretch="always")
         player = tk.Frame(self.hsplit, bg=PANEL)
         props = self.props = tk.Frame(self.hsplit, bg=PANEL)
+        self.media = self.build_media(self.hsplit)
+        self.media.rounded = player.rounded = props.rounded = True
+        self.hsplit.add(self.media, minsize=int(200 * k), width=int(200 * k), stretch="never")
         self.hsplit.add(player, minsize=int(420 * k), stretch="always")
-        self.hsplit.add(props, minsize=int(220 * k), width=int(270 * k), stretch="never")
+        self.hsplit.add(props, minsize=int(220 * k), width=int(240 * k), stretch="never")
 
         # ---- khung xem trước + thanh điều khiển
         self.holder = tk.Frame(player, bg="black")
@@ -76,14 +87,14 @@ class LayoutMixin:
         center = tk.Frame(bar, bg=PANEL)
         center.pack(side="left", expand=True)
         self.play_btn = self.speed = self.vol = None
-        for text, step in (("|◀", None), ("◀ 1s", -1), ("◀ 0,1", -0.1)):
-            flat_button(center, text, lambda s=step: self.nudge(s), padx=8).pack(side="left", padx=2)
+        for text, step in (("|◀", None), ("◀ 0,1", -0.1)):
+            self.icon_button(center, text, lambda s=step: self.nudge(s))
         if self.use_mpv:
             self.play_btn = flat_button(center, "▶ Phát", self.toggle_play, accent=True, padx=14)
             self.play_btn.config(width=9)
             self.play_btn.pack(side="left", padx=6)
-        for text, step in (("0,1 ▶", 0.1), ("1s ▶", 1), ("▶|", "end")):
-            flat_button(center, text, lambda s=step: self.nudge(s), padx=8).pack(side="left", padx=2)
+        for text, step in (("0,1 ▶", 0.1), ("▶|", "end")):
+            self.icon_button(center, text, lambda s=step: self.nudge(s))
         tk.Label(right, text="Đi tới", bg=PANEL, fg=MUTED, font=FONT).pack(side="left", padx=(0, 4))
         self.goto = tk.Entry(right, width=10, bg=PANEL2, fg=TEXT, insertbackground=TEXT, relief="flat",
                              highlightthickness=1, highlightbackground=EDGE, highlightcolor=ACCENT, font=FONT)
@@ -102,6 +113,8 @@ class LayoutMixin:
         if self.use_mpv:
             self.look_btn = flat_button(right, "Chỉnh hình", self.toggle_look, padx=8)
             self.look_btn.pack(side="left", padx=(10, 0))
+            self.boxes_btn = flat_button(right, "Khung AI", self.toggle_boxes, padx=8)
+            self.boxes_btn.pack(side="left", padx=(6, 0))
         self.bright = self.gamma = self.zoom_label = None
         if self.use_mpv:
             for text, name in (("Độ sáng", "bright"), ("Gamma", "gamma")):
@@ -160,12 +173,13 @@ class LayoutMixin:
 
         # ---- timeline: hàng công cụ, thước + đường video, thanh cuộn
         low = self.low = tk.Frame(self.vsplit, bg=PANEL2)
+        low.rounded = True
         self.vsplit.add(low, minsize=int(150 * k), height=int(315 * k), stretch="never")
         tools = tk.Frame(low, bg=PANEL2)
         tools.pack(fill="x", padx=8, pady=(6, 4))
-        for text, command in (("✂ Chia (S)", self.op_split), ("Cắt trái (Q)", lambda: self.op_trim("left")),
+        for text, command in (("Chia (S)", self.op_split), ("Cắt trái (Q)", lambda: self.op_trim("left")),
                               ("Cắt phải (W)", lambda: self.op_trim("right")), ("Xoá (Del)", self.op_delete)):
-            flat_button(tools, text, command).pack(side="left", padx=(0, 5))
+            self.icon_button(tools, text, command)
         tk.Frame(tools, bg=EDGE, width=1).pack(side="left", fill="y", padx=6, pady=4)
         flat_button(tools, "↶", self.op_undo, padx=9).pack(side="left", padx=(0, 5))
         flat_button(tools, "↷", self.op_redo, padx=9).pack(side="left")
@@ -173,12 +187,11 @@ class LayoutMixin:
         self.snap_btn = flat_button(tools, "Hít mép: Bật", self.toggle_snap)
         self.snap_btn.config(fg=ACCENT)
         self.snap_btn.pack(side="left", padx=(0, 5))
-        flat_button(tools, "⚑ Ghim (M)", self.add_mark).pack(side="left", padx=(0, 5))
-        flat_button(tools, "Danh sách mốc", self.open_marks).pack(side="left")
-        tk.Label(tools, text="V2·V3", bg=PANEL2, fg=MUTED, font=FONT).pack(side="left", padx=(10, 4))
-        self.track_box = Choice(tools, ["Tự động", "Mở", "Gọn"], command=self.set_track_mode, width=8)
-        self.track_box.set(self.track_mode)
-        self.track_box.pack(side="left")
+        self.icon_button(tools, "Ghim (M)", self.add_mark)
+        self.icon_button(tools, "Danh sách mốc", self.open_marks)
+        level = Choice(tools, list(LEVELS), width=10, command=lambda: self.scan_motion(level.get()))
+        level.set("Dò động ▸")
+        level.pack(side="left", padx=5)
         flat_button(tools, "Vừa khít", self.zoom_fit).pack(side="right")
         flat_button(tools, "＋", lambda: self.zoom(1.5), padx=9).pack(side="right", padx=(4, 6))
         self.zoom_slider = Slider(tools, 0, 100, command=self.zoom_slider_moved, width=int(120 * k))
@@ -189,7 +202,7 @@ class LayoutMixin:
 
         body = tk.Frame(low, bg=PANEL2)
         body.pack(fill="both", expand=True, padx=8)
-        gutter = tk.Frame(body, bg=PANEL2, width=int(62 * k))
+        gutter = tk.Frame(body, bg=PANEL2, width=int(78 * k))
         gutter.pack(side="left", fill="y")
         gutter.pack_propagate(False)
         self.eyes, self.lane_labels = {}, {}
@@ -208,7 +221,7 @@ class LayoutMixin:
         self.tl = tk.Canvas(body, bg=CANVAS_BG, highlightthickness=0, xscrollcommand=self.on_xscroll)
         self.tl.pack(side="left", fill="both", expand=True)
         self.hbar = DarkScroll(low, command=self.tl.xview)
-        self.hbar.pack(fill="x", padx=(8 + int(62 * k), 8), pady=(2, 6))
+        self.hbar.pack(fill="x", padx=(8 + int(78 * k), 8), pady=(2, 6))
 
         t = self.tl
         t.bind("<ButtonPress-1>", self.press)
@@ -223,7 +236,8 @@ class LayoutMixin:
                 (("q", "Q"), lambda: self.op_trim("left")), (("w", "W"), lambda: self.op_trim("right")),
                 (("Home",), lambda: self.nudge(None)), (("End",), lambda: self.nudge("end")),
                 (("plus", "equal"), lambda: self.zoom(1.5)), (("minus",), lambda: self.zoom(1 / 1.5)),
-                (("space",), self.toggle_play), (("m", "M"), self.add_mark))
+                (("space",), self.toggle_play), (("m", "M"), self.add_mark),
+                (("i", "I"), self.range_in), (("o", "O"), self.range_out))
         for names, action in keys:
             for name in names:
                 self.bind(f"<Key-{name}>", lambda e, a=action: self.hotkey(e, a))
@@ -242,6 +256,18 @@ class LayoutMixin:
             if widget is not None:
                 widget.bind("<ButtonPress-1>", self.pan_press)
                 widget.bind("<B1-Motion>", self.pan_motion)
+
+    def icon_button(self, parent, text, command):
+        button = flat_button(parent, text, command, padx=7)
+        button.icon_only = True
+        button.pack(side="left", padx=2)
+
+    def toggle_media(self):
+        if str(self.media) in map(str, self.hsplit.panes()):
+            self.hsplit.forget(self.media)
+        else:
+            self.hsplit.add(self.media, before=self.hsplit.panes()[0], minsize=int(200 * self.k),
+                            width=int(200 * self.k), stretch="never")
 
     def field(self, parent, label, values, row):
         tk.Label(parent, text=label, bg=PANEL, fg=MUTED, font=FONT, anchor="w").grid(

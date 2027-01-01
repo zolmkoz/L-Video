@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import tkinter as tk
+import subprocess
 import unittest
 from types import SimpleNamespace
 from pathlib import Path
@@ -186,8 +187,10 @@ class EditorFlowMixin:
         x0, x1 = ed.spans()[1]
         x = (x0 + x1) / 2 - ed.tl.canvasx(0)
         low = int(ed.track_top(0) + 20)
-        high = int(ed.track_top(1) + 20)
         ed.press(SimpleNamespace(x=x, y=low))
+        ed.motion(SimpleNamespace(x=x - 30, y=low - 30))  # nhấc clip lên thì V2, V3 mới hiện
+        ed.update()
+        high = int(ed.track_top(1) + 20)
         ed.motion(SimpleNamespace(x=x - 30, y=high))
         ed.release(SimpleNamespace(x=x - 30, y=high))
         self.assertEqual((len(ed.project.clips), len(ed.project.upper)), (2, 1))
@@ -310,6 +313,21 @@ class EditorFlowMixin:
         self.assertEqual(ed.titles, [])
         ed.op_undo()
         self.assertEqual(len(ed.titles), 1)
+        self.close_editor(ed)
+
+    def test_motion_scan_pins_the_moment_something_moves(self):
+        ed = self.open_editor()
+        src = self.out / "cam.mp4"
+        subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=320x180:d=12:r=10",
+                        "-f", "lavfi", "-i", "color=c=white:s=40x40:d=12:r=10", "-filter_complex",
+                        "overlay=x='40*t':y=60:enable='between(t,4,6)'", "-pix_fmt", "yuv420p", str(src)],
+                       check=True)
+        from dataclasses import replace
+        ed.project.clips = [replace(ed.project.clips[0], path=src, src_in=0.0, src_out=12.0, src_dur=12.0)]
+        ed.scan_motion("Vừa")
+        self.assertTrue(self.until(lambda: not ed.motion_busy))
+        self.assertEqual(len(ed.project.marks), 1, ed.status.get())
+        self.assertAlmostEqual(ed.project.marks[0].t, 4.0, delta=0.6)
         self.close_editor(ed)
 
     def test_preview_area_follows_window_size(self):

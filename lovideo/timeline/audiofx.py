@@ -69,7 +69,7 @@ class AudioMixin:
         if self.audio_win is not None and self.audio_win.winfo_exists():
             self.audio_win.lift()
             return
-        win = self.audio_win = tk.Toplevel(self, bg=BG)
+        win = self.audio_win = self.dock()
         win.title("Âm thanh")
         win.transient(self)
         win.resizable(False, False)

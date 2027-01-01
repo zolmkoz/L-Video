@@ -58,7 +58,7 @@ class FileBox(ttk.Frame):
         self.tree.bind("<Button-1>", self.click)
         self.tree.bind("<space>", self.space)
         self.empty = tk.Label(  # dòng hướng dẫn khi danh sách còn trống
-            self.tree, bg="white", fg="#9ca3af", justify="center", cursor="hand2",
+            self.tree, bg="#1a1a1d", fg="#8b8b92", justify="center", cursor="hand2",
             font=(UI_FONT, 11), text=("Kéo thả video vào đây (dùng chung cho mọi chức năng)\n"
                                        "hoặc bấm “+ Thêm file…”" if optional.TkinterDnD
                                        else "Bấm “+ Thêm file…” để chọn file"))

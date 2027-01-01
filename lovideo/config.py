@@ -10,7 +10,7 @@ APP_NAME = "Lò Video"  # tên hiện trên cửa sổ và trong phần Giới t
 
 AUTHOR = "Made by zolmkoz"  # người tạo app, hiện ở cuối cửa sổ và trong phần Giới thiệu
 
-VERSION = "2.3"
+VERSION = "2.23"
 
 SENDTO = Path(os.environ.get("APPDATA", ".")) / "Microsoft" / "Windows" / "SendTo" / "Lò Video.lnk"
 
@@ -41,7 +41,6 @@ def load_settings():
         "gpu": bool(data.get("gpu", True)),
         "quality": data.get("quality") if data.get("quality") in QUALITY else DEFAULT_QUALITY,
         "sound": bool(data.get("sound", True)),
-        "ui": "classic" if data.get("ui") == "classic" else "modern",
         "parallel": 2 if data.get("parallel") == 2 else 1,
         "tab": data["tab"] if isinstance(data.get("tab"), int) and data["tab"] >= 0 else 0,
     }

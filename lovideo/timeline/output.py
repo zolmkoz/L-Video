@@ -40,7 +40,7 @@ class OutputMixin:
         if self.project.empty:
             self.status.set("Timeline chưa có clip nào để xuất.")
             return
-        win = tk.Toplevel(self, bg=BG)
+        win = self.dock()
         win.title("Xuất")
         win.transient(self)
         win.resizable(False, False)

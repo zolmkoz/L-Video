@@ -165,6 +165,18 @@ def _load():
     return lib
 
 
+class _Value(ctypes.Union):
+    _fields_ = [("string", ctypes.c_char_p), ("int64", ctypes.c_int64), ("list", ctypes.c_void_p)]
+
+
+class _Node(ctypes.Structure):
+    _fields_ = [("u", _Value), ("format", ctypes.c_int)]
+
+
+class _NodeList(ctypes.Structure):
+    _fields_ = [("num", ctypes.c_int), ("values", ctypes.POINTER(_Node)), ("keys", ctypes.POINTER(ctypes.c_char_p))]
+
+
 class MpvPlayer:
     """Một bộ phát mpv. Nếu truyền wid (mã cửa sổ), hình được vẽ vào cửa sổ đó."""
 
@@ -226,6 +238,25 @@ class MpvPlayer:
             return False
         arr = (ctypes.c_char_p * (len(args) + 1))(*[str(a).encode() for a in args], None)
         return self.lib.mpv_command(self.h, arr) >= 0
+
+    def overlay(self, events, width=0, height=0):
+        """Vẽ lớp phủ ASS (toạ độ theo điểm ảnh cửa sổ); chuỗi rỗng thì xoá. Lệnh này bắt buộc tham số có tên."""
+        if not self.h:
+            return False
+        args = {"name": "osd-overlay", "id": 1, "format": "ass-events" if events else "none", "data": events,
+                "res_x": int(width), "res_y": int(height)}
+        values, keys = (_Node * len(args))(), (ctypes.c_char_p * len(args))(*[k.encode() for k in args])
+        for node, value in zip(values, args.values()):
+            if isinstance(value, str):
+                node.format, node.u.string = 1, value.encode()  # MPV_FORMAT_STRING
+            else:
+                node.format, node.u.int64 = 4, value  # MPV_FORMAT_INT64
+        items = _NodeList(len(args), values, keys)
+        root = _Node()
+        root.format, root.u.list = 8, ctypes.addressof(items)  # MPV_FORMAT_NODE_MAP
+        fn = self.lib.mpv_command_node
+        fn.argtypes, fn.restype = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p], ctypes.c_int
+        return fn(self.h, ctypes.byref(root), None) >= 0
 
     # ---- phát
     def load(self, url, start=0.0, paused=True):

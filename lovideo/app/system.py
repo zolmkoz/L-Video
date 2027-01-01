@@ -82,8 +82,7 @@ class SystemMixin:
         wanted = self.use_gpu.get() if self.encoders else load_settings()["gpu"]
         save_settings({"folder": self.folder.get(), "gpu": wanted,
                        "quality": self.quality.get(), "sound": self.sound.get(),
-                       "parallel": int(self.parallel.get()), "tab": self.book.index("current"),
-                       "ui": self.ui})
+                       "parallel": int(self.parallel.get()), "tab": self.book.index("current")})
 
     def pick_folder(self):
         chosen = filedialog.askdirectory()

@@ -112,7 +112,7 @@ class EditMixin:
         elif d["kind"] == "move":
             y = d.get("y", d["py"])
             to = self.track_at(y)
-            if abs(x - d["px"]) > 6 * self.k or to != d["track"]:
+            if abs(x - d["px"]) > 6 * self.k or abs(y - d["py"]) > 6 * self.k or to != d["track"]:
                 d["moved"] = True
             d["mx"], d["to"] = x, to
             if d["moved"]:
@@ -332,6 +332,6 @@ class EditMixin:
         self.q.put(("read_done", len(items)))
 
     def hotkey(self, event, action):
-        if isinstance(event.widget, tk.Entry):  # đang gõ ở ô "Đi tới" thì không coi là phím tắt
+        if isinstance(event.widget, (tk.Entry, tk.Listbox, tk.Text)):  # đang gõ ở ô "Đi tới" thì không coi là phím tắt
             return
         action()

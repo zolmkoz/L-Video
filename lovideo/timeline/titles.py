@@ -182,10 +182,10 @@ class TitleMixin:
     def open_titles(self, index=None):
         if self.title_win is not None and self.title_win.winfo_exists():
             self.title_win.destroy()
-        win = self.title_win = tk.Toplevel(self, bg=BG)
+        win = self.title_win = self.dock()
         win.title("Chữ · Logo · Giờ quay")
         win.transient(self)
-        box = tk.Listbox(win, width=60, height=8, bg=PANEL2, fg=TEXT, font=FONT, relief="flat")
+        box = tk.Listbox(win, width=30, height=8, bg=PANEL2, fg=TEXT, font=FONT, relief="flat")
         box.grid(row=0, column=0, columnspan=2, padx=12, pady=(12, 6))
         value, start, end = tk.StringVar(win), tk.StringVar(win), tk.StringVar(win)
         start.set(f"{self.t:.1f}")
@@ -205,7 +205,7 @@ class TitleMixin:
         kind = Choice(win, KINDS, command=kind_changed, width=18)
 
         def entry(var):
-            return tk.Entry(win, textvariable=var, width=34, bg=PANEL2, fg=TEXT, insertbackground=TEXT,
+            return tk.Entry(win, textvariable=var, width=22, bg=PANEL2, fg=TEXT, insertbackground=TEXT,
                             relief="flat")
 
         rows = (("Loại", kind), ("Nội dung / giờ / file logo", entry(value)), ("Hiện từ giây", entry(start)),

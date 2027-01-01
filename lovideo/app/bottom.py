@@ -4,7 +4,7 @@ import threading
 import tkinter as tk
 from tkinter import ttk
 
-from lovideo.config import APP_NAME, AUTHOR, QUALITY, VERSION
+from lovideo.config import QUALITY
 
 
 def build_bottom(app, bottom, settings):
@@ -12,15 +12,9 @@ def build_bottom(app, bottom, settings):
     out = ttk.Frame(bottom)
     out.pack(fill="x", pady=(10, 0))
     app.folder = tk.StringVar(value=settings["folder"])
-    if app.ui == "modern":
-        ttk.Label(out, text="Lưu vào (để trống: cùng thư mục file gốc)").pack(side="left")
-        ttk.Entry(out, textvariable=app.folder).pack(side="left", fill="x", expand=True, padx=8)
-        ttk.Button(out, text="Chọn thư mục…", command=app.pick_folder).pack(side="left")
-    else:
-        ttk.Button(out, text="Thư mục lưu…", command=app.pick_folder).pack(side="left")
-        ttk.Entry(out, textvariable=app.folder).pack(side="left", fill="x", expand=True,
-                                                      padx=(8, 0))
-        ttk.Label(bottom, text="Để trống: lưu cùng chỗ với file gốc").pack(anchor="w", pady=(4, 0))
+    ttk.Label(out, text="Lưu vào (để trống: cùng thư mục file gốc)").pack(side="left")
+    ttk.Entry(out, textvariable=app.folder).pack(side="left", fill="x", expand=True, padx=8)
+    ttk.Button(out, text="Chọn thư mục…", command=app.pick_folder).pack(side="left")
     line = ttk.Frame(bottom)
     line.pack(fill="x", pady=(8, 0))
     app.use_gpu, app.encoders = tk.BooleanVar(value=settings["gpu"]), []
@@ -29,10 +23,7 @@ def build_bottom(app, bottom, settings):
                                    textvariable=app.gpu_note, state="disabled")
     app.gpu_box.pack(side="left")
     threading.Thread(target=app.detect_cards, args=(app.ffmpeg,), daemon=True).start()
-    if app.ui == "classic":  # kiểu cũ: GPU một dòng, chất lượng một dòng
-        line = ttk.Frame(bottom)
-        line.pack(fill="x", pady=(6, 0))
-    ttk.Label(line, text="Chất lượng").pack(side="left", padx=(0 if app.ui == "classic" else 18, 6))
+    ttk.Label(line, text="Chất lượng").pack(side="left", padx=(18, 6))
     app.quality = tk.StringVar(value=settings["quality"])
     box = ttk.Combobox(line, textvariable=app.quality, values=list(QUALITY), width=15,
                        state="readonly")
@@ -56,10 +47,6 @@ def build_bottom(app, bottom, settings):
     app.more = tk.Menu(more, tearoff=False)
     app.more.add_command(label="", command=app.sendto)
     app.more.add_command(label="Giới thiệu", command=app.about)
-    app.more.add_separator()
-    for ui, name in (("modern", "Hiện đại"), ("classic", "Cổ điển")):
-        app.more.add_command(label=f"Giao diện: {name}" + (" ✓" if ui == app.ui else ""),
-                              command=lambda u=ui: app.set_ui(u))
     more["menu"] = app.more
     more.pack(side="right")
     app.sendto_text()
@@ -71,11 +58,5 @@ def build_bottom(app, bottom, settings):
     app.go = ttk.Button(row, text="▶  Bắt đầu", style="Go.TButton", command=app.start)
     app.go.pack(side="right", padx=(0, 8))
     app.status = tk.StringVar(value="Sẵn sàng")
-    if app.ui == "modern":
-        ttk.Label(row, textvariable=app.status, wraplength=500, justify="left").pack(
-            side="left", fill="x", expand=True)
-    else:
-        ttk.Label(bottom, textvariable=app.status, wraplength=800, justify="left").pack(
-            anchor="w", before=row)
-        ttk.Label(bottom, text=f"{APP_NAME} v{VERSION} · {AUTHOR}", style="Foot.TLabel").pack(
-            anchor="w", pady=(6, 0))
+    ttk.Label(row, textvariable=app.status, wraplength=500, justify="left").pack(
+        side="left", fill="x", expand=True)

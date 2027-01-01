@@ -4,11 +4,11 @@
 FONT, FONT_B, FONT_BIG = ("Segoe UI", 9), ("Segoe UI", 9, "bold"), ("Segoe UI", 12, "bold")
 
 # Bảng màu giao diện tối (tham khảo CapCut)
-BG, PANEL, PANEL2, EDGE = "#141414", "#1c1c1c", "#262626", "#343434"
+BG, PANEL, PANEL2, EDGE = "#0e0e10", "#1a1a1d", "#26262a", "#333338"
 
 TEXT, MUTED, ACCENT, ACCENT_D, HOVER = "#e9e9e9", "#8d8d8d", "#2de2e6", "#0e6f73", "#333333"
 
-CLIP_BG, RULER_BG, TRACK_BAND, CANVAS_BG = "#0f5f63", "#1b1b1b", "#171717", "#121212"
+CLIP_BG, RULER_BG, TRACK_BAND, CANVAS_BG = "#0f5f63", "#1a1a1d", "#202024", "#141416"
 
 MIN_PPS, MAX_PPS = 0.005, 800.0  # điểm ảnh trên giây: 0,005 vẫn vừa video 24 giờ trong một màn hình
 

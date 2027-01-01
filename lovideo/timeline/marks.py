@@ -53,10 +53,10 @@ class MarkMixin:
         if self.mark_win is not None and self.mark_win.winfo_exists():
             self.mark_win.lift()
             return
-        win = self.mark_win = tk.Toplevel(self, bg=BG)
+        win = self.mark_win = self.dock()
         win.title("Danh sách mốc sự việc")
         win.transient(self)
-        self.mark_list = tk.Listbox(win, width=62, height=14, bg=PANEL2, fg=TEXT, font=FONT, relief="flat",
+        self.mark_list = tk.Listbox(win, width=30, height=16, bg=PANEL2, fg=TEXT, font=FONT, relief="flat",
                                     highlightthickness=1, highlightbackground=EDGE, selectbackground=ACCENT,
                                     selectforeground="#00181a", activestyle="none")
         self.mark_list.pack(fill="both", expand=True, padx=10, pady=(10, 6))
@@ -71,7 +71,7 @@ class MarkMixin:
             tk.Label(row, text=label, bg=BG, fg=MUTED, font=FONT).pack(side="left", padx=(0, 4))
             tk.Entry(row, textvariable=var, width=5, bg=PANEL2, fg=TEXT, insertbackground=TEXT,
                      relief="flat").pack(side="left", padx=(0, 10))
-        flat_button(row, "Xuất đoạn đã ghim…", self.export_marks, accent=True).pack(side="right")
+        flat_button(win, "Xuất đoạn đã ghim…", self.export_marks, accent=True).pack(fill="x", padx=10, pady=(0, 10))
         self.refresh_marks()
 
     def refresh_marks(self):

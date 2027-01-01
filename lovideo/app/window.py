@@ -17,7 +17,10 @@ from lovideo.app.theme import ThemeMixin
 from lovideo.config import APP_NAME, AUTHOR, VERSION, load_settings
 from lovideo.paths import resource
 from lovideo.ui.filebox import FileBox
-from lovideo.ui.pages import Pages, TopTabs
+from lovideo.ui.home import Home
+from lovideo.ui.icons import install as install_icons
+from lovideo.ui.pages import Pages
+from lovideo.ui.round import install as install_round
 
 
 class App(ThemeMixin, TabLogicMixin, SystemMixin, EditorMixin, JobsMixin, PrepareMixin, HistoryMixin):
@@ -34,13 +37,12 @@ class App(ThemeMixin, TabLogicMixin, SystemMixin, EditorMixin, JobsMixin, Prepar
         root.title(APP_NAME)
         k = max(1.0, root.winfo_fpixels("1i") / 96)  # hệ số phóng to của Windows
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-        w, h = min(int(960 * k), sw - 40), min(int(760 * k), sh - 90)
+        w, h = min(int(1280 * k), sw - 40), min(int(840 * k), sh - 90)
         root.geometry(f"{w}x{h}+{(sw - w) // 2}+{max(0, (sh - h) // 2 - 20)}")
         root.minsize(min(int(800 * k), w), min(int(540 * k), h))
-        self.ui = self.built_ui = load_settings()["ui"]
         self.theme()
         self.icon = tk.PhotoImage(width=32, height=32)  # biểu tượng nút phát
-        self.icon.put("#2563eb", to=(0, 0, 32, 32))
+        self.icon.put("#2de2e6", to=(0, 0, 32, 32))
         for y in range(8, 25):
             self.icon.put("white", to=(11, y, 24 - abs(y - 16) * 13 // 8, y + 1))
         try:  # ưu tiên logo icon.ico nếu có đi kèm, không thì dùng hình vẽ sẵn
@@ -55,15 +57,21 @@ class App(ThemeMixin, TabLogicMixin, SystemMixin, EditorMixin, JobsMixin, Prepar
         bottom = ttk.Frame(main)  # đóng gói trước để nút Bắt đầu luôn hiện, kể cả màn nhỏ
         bottom.pack(side="bottom", fill="x")
 
-        self.book = book = TopTabs(main) if self.ui == "classic" else Pages(main)
+        self.book = book = Pages(main)
         book.pack(fill="both", expand=True)
-        if self.ui == "modern":
-            ttk.Label(book.side, text=f"{APP_NAME} v{VERSION}\n{AUTHOR}", style="Foot.TLabel",
-                      justify="left").pack(side="bottom", anchor="w", padx=8)
+        ttk.Label(book.side, text=f"{APP_NAME} v{VERSION}\n{AUTHOR}", style="Foot.TLabel",
+                  justify="left").pack(side="bottom", anchor="w", padx=8)
         self.box = FileBox(self, book.top)  # danh sách file dùng chung cho mọi chức năng
         self.box.pack(fill="both", expand=True)
         build_tabs(self, book)
         settings = load_settings()
         book.select(min(settings["tab"], len(self.tabs) - 1))
         build_bottom(self, bottom, settings)
+        self.book, self.home = book, None
+        self.home = Home(self, root)
+        back = ttk.Button(book.side, text="Trang chủ", command=self.home.show)
+        back.pack(fill="x", pady=(0, 4), before=book.side.winfo_children()[0])
+        self.home.show()
+        install_icons(root)
+        install_round(root)
         self.poll()

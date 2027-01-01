@@ -26,8 +26,7 @@ class Choice:
         self.var = tk.StringVar(value=self.values[0])
         self.widget = tk.Menubutton(parent, bg=PANEL2, fg=TEXT, activebackground=HOVER,
                                     activeforeground=TEXT, disabledforeground="#5a5a5a", relief="flat",
-                                    bd=0, highlightthickness=1, highlightbackground=EDGE,
-                                    highlightcolor=ACCENT, anchor="w", padx=8, pady=3, font=FONT,
+                                    bd=0, highlightthickness=0, anchor="w", padx=8, pady=3, font=FONT,
                                     width=width, cursor="hand2")
         menu = tk.Menu(self.widget, tearoff=0, bg=PANEL2, fg=TEXT, activebackground=ACCENT_D,
                        activeforeground="white", bd=0, relief="flat", font=FONT)
