@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+assets/ffmpeg.exe
+assets/libmpv-2.dll
