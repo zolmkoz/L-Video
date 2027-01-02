@@ -10,7 +10,7 @@ APP_NAME = "Lò Video"  # tên hiện trên cửa sổ và trong phần Giới t
 
 AUTHOR = "Made by zolmkoz"  # người tạo app, hiện ở cuối cửa sổ và trong phần Giới thiệu
 
-VERSION = "2.23"
+VERSION = "2.24"
 
 SENDTO = Path(os.environ.get("APPDATA", ".")) / "Microsoft" / "Windows" / "SendTo" / "Lò Video.lnk"
 

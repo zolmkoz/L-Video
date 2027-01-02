@@ -78,17 +78,17 @@ class ClockMixin(OcrClockMixin):
             entry.bind("<Return>", lambda e: action())
             flat_button(win, button, action, accent=True).pack(fill="x", padx=12, pady=(6, 0))
 
-        field("1. Tua tới chỗ bất kỳ, gõ đúng giờ đang hiện trên hình (ví dụ 08:51:16)", shown, "Khớp giờ",
+        field("1. Chỉ dùng khi app đọc giờ sai: tua tới chỗ bất kỳ, gõ đúng giờ đang hiện trên hình (ví dụ 08:51:16)", shown, "Khớp giờ",
               lambda: reply(self.calibrate_clock(shown.get())))
         field("2. Gõ lệnh, ví dụ: cắt từ 8:51:03 đến 08h55p40s · 8h51-8h55 · 08:51 lấy 5 phút", command, "Cắt",
-              lambda: reply(self.cut_by_clock(command.get())))
+              lambda: self.cut_by_clock(command.get(), reply))
         answer = tk.Label(win, bg=BG, fg=TEXT, font=FONT, anchor="w", justify="left", wraplength=int(330 * self.k))
         answer.pack(fill="x", padx=12, pady=12)
 
         def reply(message):
             answer.config(text=message)
 
-        self.ocr_buttons(win, command, reply)
+        self.ocr_buttons(win, reply)
         tk.Label(win, text="3. Xuất nhiều đoạn: mỗi dòng một khung giờ. Mỗi đoạn thành một file đặt tên theo giờ.",
                  bg=BG, fg=MUTED, font=FONT, anchor="w", justify="left",
                  wraplength=int(330 * self.k)).pack(fill="x", padx=12, pady=(4, 4), before=answer)
@@ -105,7 +105,7 @@ class ClockMixin(OcrClockMixin):
             flat_button(marks, text, action, padx=6).pack(side="left", expand=True, fill="x", padx=1)
         flat_button(win, "▶ Xem đoạn ở dòng đang chọn", lambda: reply(self.view_range(True))).pack(
             fill="x", padx=12, pady=(6, 0), before=answer)
-        flat_button(win, "Xuất từng đoạn", lambda: reply(self.export_ranges(lines.get("1.0", "end"))),
+        flat_button(win, "Xuất từng đoạn", lambda: self.export_ranges(lines.get("1.0", "end"), reply),
                     accent=True).pack(fill="x", padx=12, pady=(6, 0), before=answer)
         spot = self.clock_spot()
         if spot and self.clock_base(spot[0]) is not None:
@@ -205,31 +205,36 @@ class ClockMixin(OcrClockMixin):
                         c.create_rectangle(max(x0, lo), (self.RULER - 6) * self.k, min(max(x1, x0 + 2), hi), self.RULER * self.k,
                                            fill=ACCENT, outline="")
 
-    def export_ranges(self, text):
+    def export_ranges(self, text, reply):
         spot = self.clock_spot()
         if not spot:
-            return "Chưa có video trên V1."
+            return reply("Chưa có video trên V1.")
         clip = spot[0]
-        base = self.clock_base(clip)
+        rows = [(n, parse_command(x)) for n, x in enumerate(text.splitlines(), 1) if x.strip()]
+        bad = [str(n) for n, w in rows if not w]
+        if bad or not rows:
+            return reply(f"Dòng {', '.join(bad)} không hiểu." if bad else "Chưa có dòng nào.")
+        wanted = [w for _, w in rows]
+
+        def start(spans):
+            jobs = [(lo, hi, out_name(clip.path, first, last))
+                    for (lo, hi), (first, last) in zip(spans, wanted) if hi - lo >= 0.1]
+            if len(jobs) != len(wanted):
+                return reply("Có dòng nằm ngoài video, chưa xuất gì.")
+            threading.Thread(target=self.run_ranges, args=(clip.path, jobs), daemon=True).start()
+            reply(f"Đang xuất {len(jobs)} đoạn vào thư mục của video gốc…")
+
+        base = self.clocks.get(clip.path)
         if base is None:
-            return "Hãy khớp giờ ở bước 1 trước."
-        jobs, bad = [], []
-        for number, line in enumerate(text.splitlines(), 1):
-            if not line.strip():
-                continue
-            wanted = parse_command(line)
-            first, last = (v - base for v in wanted) if wanted else (0, 0)
-            if wanted and last <= 0:
-                first, last = first + DAY, last + DAY
-            lo, hi = max(first, 0), min(last, clip.src_dur)
-            if hi - lo < 0.1:
-                bad.append(str(number))
-            else:
-                jobs.append((lo, hi, out_name(clip.path, base + lo, base + hi)))
-        if bad or not jobs:
-            return f"Dòng {', '.join(bad)} không hiểu hoặc ngoài phạm vi video." if bad else "Chưa có dòng nào."
-        threading.Thread(target=self.run_ranges, args=(clip.path, jobs), daemon=True).start()
-        return f"Đang xuất {len(jobs)} đoạn vào thư mục của video gốc…"
+            return self.ocr_spans(clip, wanted, start, reply)
+        start([self.clamp_span(base, w, clip) for w in wanted])
+
+    def clamp_span(self, base, wanted, clip):
+        """Đổi giờ thành giây trong file theo giờ đã khớp tay."""
+        first, last = (v - base for v in wanted)
+        if last <= 0:  # file quay qua nửa đêm
+            first, last = first + DAY, last + DAY
+        return max(first, 0.0), min(last, clip.src_dur)
 
     def run_ranges(self, path, jobs):
         done = 0
@@ -240,8 +245,8 @@ class ClockMixin(OcrClockMixin):
             while target.exists():  # không ghi đè file đã có
                 target, n = path.with_name(f"{name} ({n}).mp4"), n + 1
             proc = subprocess.Popen(
-                [self.tools.ffmpeg, "-v", "error", "-n", "-ss", f"{lo:.3f}", "-i", str(path), "-t", f"{hi - lo:.3f}",
-                 "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", str(target)],
+                [self.tools.ffmpeg, "-v", "error", "-n", *self.tools.probe_opts, "-ss", f"{lo:.3f}", "-i", str(path), "-t", f"{hi - lo:.3f}",
+                 "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-c:a", "aac", str(target)],
                 creationflags=NO_WINDOW)
             self.procs.add(proc)
             done += proc.wait() == 0
@@ -265,28 +270,28 @@ class ClockMixin(OcrClockMixin):
         first = self.clocks[clip.path]
         return f"Đã khớp. File này từ {clock_text(first)} đến {clock_text(first + clip.src_dur)}."
 
-    def cut_by_clock(self, text):
+    def cut_by_clock(self, text, reply):
         spot, wanted = self.clock_spot(), parse_command(text)
         if not spot:
-            return "Chưa có video trên V1."
-        clip = spot[0]
-        if self.clock_base(clip) is None:
-            return "Hãy khớp giờ ở bước 1 trước."
+            return reply("Chưa có video trên V1.")
         if not wanted:
-            return "Chưa hiểu lệnh. Cần hai mốc giờ, hoặc một mốc kèm “lấy 5 phút”."
-        base = self.clock_base(clip)
-        first, last = (v - base for v in wanted)
-        if last <= 0:  # file quay qua nửa đêm
-            first, last = first + DAY, last + DAY
-        lo, hi = max(first, 0.0), min(last, clip.src_dur)
-        if hi - lo < 0.1:
-            return f"Ngoài phạm vi. File này từ {clock_text(base)} đến {clock_text(base + clip.src_dur)}."
-        self.pause()
-        self.project.checkpoint()
-        clip.src_in, clip.src_out = lo, hi
-        self.t = self.project.starts()[self.project.clips.index(clip)]
-        self.changed()  # báo mpv nạp lại đoạn mới, nếu không khung xem trước vẫn theo video cũ
-        self.zoom_fit()
-        note = "" if (lo, hi) == (first, last) else " (đã thu lại cho vừa file)"
-        return (f"Đã cắt {clock_text(base + lo)} → {clock_text(base + hi)}{note}. Kiểm tra giờ trên hình rồi bấm "
-                "Xuất…; muốn lấy lại thì Ctrl+Z.")
+            return reply("Chưa hiểu lệnh. Cần hai mốc giờ, hoặc một mốc kèm “lấy 5 phút”.")
+        clip = spot[0]
+
+        def apply(spans, how="đọc trên hình"):
+            lo, hi = spans[0]
+            if hi - lo < 0.1 or clip not in self.project.clips:
+                return reply("Không cắt được: giờ nằm ngoài video hoặc clip đã bị xoá.")
+            self.pause()
+            self.project.checkpoint()
+            clip.src_in, clip.src_out = lo, hi
+            self.t = self.project.starts()[self.project.clips.index(clip)]
+            self.changed()
+            self.zoom_fit()
+            reply(f"Đã cắt theo giờ {how}. Kiểm tra đầu, cuối rồi bấm Xuất…; Ctrl+Z để lấy lại.")
+
+        base = self.clocks.get(clip.path)
+        if base is None:
+            return self.ocr_spans(clip, [wanted], apply, reply)
+        apply([self.clamp_span(base, wanted, clip)], "bạn đã khớp")
+

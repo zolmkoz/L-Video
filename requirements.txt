@@ -1,0 +1,4 @@
+pyinstaller
+tkinterdnd2
+onnxruntime-directml
+numpy

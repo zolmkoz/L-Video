@@ -110,7 +110,7 @@ def scan_file(detector, ffmpeg, probe_opts, path, start, dur, wanted, procs, sto
     np = detector.np
     fit = (f"fps={FPS},scale={SIZE}:{SIZE}:force_original_aspect_ratio=decrease,"
            f"pad={SIZE}:{SIZE}:0:0:color=0x727272,format=bgr24")
-    cmd = [ffmpeg, "-v", "error", *probe_opts, "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(path),
+    cmd = [ffmpeg, "-v", "error", *probe_opts, "-hwaccel", "auto", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(path),
            "-an", "-vf", fit, "-f", "rawvideo", "-"]
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)

@@ -176,7 +176,9 @@ class TimelineWindow(MediaMixin, LayoutMixin, ViewMixin, EditMixin, PlaybackMixi
             self.title(f"Chỉnh sửa timeline · Lò Video{' *' if self.dirty else ''}")
             self.redraw()
             self.update_info()
-        self.after(60, self.pump)
+        self.autosave_tick()
+        if not self.closing:
+            self.after(60, self.pump)
 
     def close(self):
         if not self.project.empty and self.dirty:
@@ -184,6 +186,7 @@ class TimelineWindow(MediaMixin, LayoutMixin, ViewMixin, EditMixin, PlaybackMixi
                                                parent=self)
             if answer is None or (answer and not self.save_project()):
                 return
+            self.drop_autosave()  # người dùng đã chọn lưu hoặc bỏ
         self.closing = True
         self.frame_evt.set()
         self.thumbs.close()

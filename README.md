@@ -2,7 +2,7 @@
 
 Công cụ chuyển đổi, cắt, ghép, dựng video và âm thanh trên Windows. Xử lý hoàn toàn trên máy bằng FFmpeg, không tải file lên mạng.
 
-Phiên bản 2.23 · Made by zolmkoz
+Phiên bản 2.24 · Made by zolmkoz
 
 ## Mục lục
 
@@ -85,7 +85,8 @@ Mỗi mục là một khối trên layer chữ: kéo để dời, kéo mép đ�
 - **Dò động**: tự ghim mốc lúc có chuyển động.
 - **Nhận dạng AI**: tìm người, xe máy, ô tô, xe buýt/tải đang di chuyển.
 - **Khung AI**: vẽ ô quanh đối tượng trên khung xem trước, không ghi vào file xuất.
-- **Cắt theo giờ**: khớp giờ trên hình rồi gõ đoạn cần lấy.
+- **Cắt theo giờ**: gõ đoạn cần lấy (`21:11:11 lấy 2 phút`) rồi bấm **Cắt**, app đọc giờ in trên hình (OCR). Đọc sai thì **Khoanh vùng giờ**, hoặc tự khớp giờ ở ô 1. Giờ trên hình phải chạy tiến; video bị chèn đoạn hay chỉnh lùi giờ có thể bị cắt sai, hãy xem lại kết quả.
+- Dự án được tự lưu tạm mỗi 30 giây, app hỏi khôi phục nếu lần trước bị tắt ngang.
 - `M` ghim mốc kèm ghi chú; **Xuất đoạn đã ghim…** cắt ra từ file gốc.
 
 ### Phím tắt
@@ -124,6 +125,7 @@ Hoặc tải tại https://www.python.org/downloads/windows/. Không dùng 3.15 
 | `ffmpeg.exe` | [gyan.dev](https://www.gyan.dev/ffmpeg/builds/): `ffmpeg-release-essentials.zip`, thư mục `bin` | App không chạy được |
 | `libmpv-2.dll` | [mpv-winbuild-cmake](https://github.com/shinchiro/mpv-winbuild-cmake/releases): `mpv-dev-x86_64-….7z`, không lấy bản `v3` | Không phát trực tiếp, không có Khung AI |
 | `yolox_tiny.onnx` | Có sẵn | Không nhận dạng AI |
+| `ocr_rec.onnx` | Có sẵn | Không đọc được giờ trên hình |
 | `rnnoise.rnnn` | Có sẵn | Không khử ồn AI |
 | `icon.ico` | Có sẵn | Không build được theo lệnh bên dưới |
 | `font.ttf` (tuỳ chọn) | Tự thêm | Dùng phông của Windows |
@@ -134,7 +136,7 @@ Mở PowerShell tại thư mục chứa `lo_video.py`:
 
 ```powershell
 py -3.14 -m pip uninstall -y onnxruntime
-py -3.14 -m pip install pyinstaller tkinterdnd2 onnxruntime-directml numpy
+py -3.14 -m pip install -r requirements.txt
 ```
 
 Lệnh đầu gỡ bản `onnxruntime` thường (nếu có) để không xung đột với bản DirectML.
@@ -192,6 +194,8 @@ Nếu có thêm `assets\font.ttf` và muốn nhúng, thêm `--add-data "assets\f
 
 ## Lỗi thường gặp
 
+Lỗi của app được ghi vào `%USERPROFILE%\lo_video_loi.log`.
+
 | Hiện tượng | Cách xử lý |
 |---|---|
 | App đóng ngay hoặc lỗi không rõ | Build lại không có `--noconsole`, chạy exe từ PowerShell để xem lỗi |
@@ -231,5 +235,8 @@ Không nên đưa `__pycache__/`, `build/`, `dist/`, `*.spec`, `ffmpeg.exe`, `li
 
 ## Giấy phép thành phần đi kèm
 
+Mã nguồn Lò Video: GPL-3.0, xem `LICENSE`.
+
+- Mô hình OCR (PaddleOCR / RapidOCR): Apache-2.0.
 - [YOLOX](https://github.com/Megvii-BaseDetection/YOLOX): Apache-2.0.
 - FFmpeg và libmpv: các bản build ở trên theo GPL, lưu ý điều kiện khi phát hành lại file exe.

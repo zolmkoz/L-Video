@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 from tkinter import filedialog
@@ -13,8 +14,39 @@ from lovideo.timeline.titles import clean_titles
 from lovideo.timeline.model import MAX_EXPORT_CLIPS, PROJECT_EXT, UPPER_TRACKS, Project, merged
 
 
+AUTOSAVE = Path.home() / f".lo_video_tu_luu{PROJECT_EXT}"
+
+
 class ProjectMixin:
     """Xuất video và lưu / mở dự án."""
+
+    autosaved_at, restore_offered = 0.0, False
+
+    def autosave_tick(self):
+        """Gọi đều đặn từ pump: hỏi khôi phục một lần, rồi mỗi 30 giây lưu tạm nếu có thay đổi."""
+        if not self.restore_offered:
+            self.restore_offered, self.autosaved_at = True, time.monotonic()
+            if AUTOSAVE.is_file():
+                if messagebox.askyesno("Khôi phục", "Có dự án chưa lưu từ lần trước. Mở lại?", parent=self):
+                    self.load_project(AUTOSAVE)
+                    self.file, self.dirty = None, True
+                else:
+                    self.drop_autosave()
+        elif self.dirty and not self.project.empty and time.monotonic() - self.autosaved_at >= 30:
+            self.autosaved_at = time.monotonic()
+            temp = AUTOSAVE.with_suffix(".tmp")
+            try:  # ghi file tạm rồi đổi tên: mất điện giữa chừng không hỏng bản trước
+                temp.write_text(json.dumps(self.project.to_json(self.options()), ensure_ascii=False),
+                                encoding="utf-8")
+                temp.replace(AUTOSAVE)
+            except OSError:
+                pass
+
+    def drop_autosave(self):
+        try:
+            AUTOSAVE.unlink()
+        except OSError:
+            pass
 
     def export(self, output=None):
         pr = self.project
@@ -54,14 +86,17 @@ class ProjectMixin:
             messagebox.showerror("Không lưu được", str(err), parent=self)
             return False
         self.file, self.dirty = path, False
+        self.drop_autosave()
         self.title("Chỉnh sửa timeline · Lò Video")
         self.status.set(f"Đã lưu dự án: {Path(path).name}")
         return True
 
     def open_project(self):
         path = filedialog.askopenfilename(parent=self, filetypes=[("Dự án Lò Video", f"*{PROJECT_EXT}")])
-        if not path:
-            return
+        if path:
+            self.load_project(path)
+
+    def load_project(self, path):
         try:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
             items = data["clips"] + data.get("upper", [])
