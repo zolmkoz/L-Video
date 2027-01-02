@@ -7,7 +7,8 @@ import tkinter as tk
 from datetime import datetime, timedelta
 
 from lovideo.config import NO_WINDOW
-from lovideo.timeline.clockocr import OcrClockMixin
+from lovideo.timeline.clockocr import OcrClockMixin, load_box
+from lovideo.ffmpeg.probe import frame_png
 from lovideo.timeline.constants import ACCENT, BG, FONT, FONT_B, MUTED, PANEL2, TEXT
 from lovideo.timeline.widgets import flat_button
 
@@ -64,55 +65,139 @@ def parse_command(text):
 
 
 class ClockMixin(OcrClockMixin):
+    range_fast = False
+
     def open_clock(self):
         win = self.dock()
         win.title("Cắt theo giờ trên video")
-        shown, command = tk.StringVar(win), tk.StringVar(win)
+        if not hasattr(self, "ocr_boxes"):
+            self.ocr_boxes = {}
+        start, end, quick, shown = (tk.StringVar(win) for _ in range(4))
 
-        def field(text, var, button, action):
-            tk.Label(win, text=text, bg=BG, fg=MUTED, font=FONT, anchor="w", justify="left",
-                     wraplength=int(330 * self.k)).pack(fill="x", padx=12, pady=(10, 4))
-            entry = tk.Entry(win, textvariable=var, bg=PANEL2, fg=TEXT, insertbackground=TEXT, relief="flat",
-                             font=FONT_B)
-            entry.pack(fill="x", padx=12, ipady=5)
-            entry.bind("<Return>", lambda e: action())
-            flat_button(win, button, action, accent=True).pack(fill="x", padx=12, pady=(6, 0))
+        def label(parent, text, **kw):
+            widget = tk.Label(parent, text=text, bg=BG, fg=MUTED, font=FONT, anchor="w", justify="left",
+                              wraplength=int(330 * self.k), **kw)
+            widget.pack(fill="x", padx=12, pady=(6, 2))
+            return widget
 
-        field("1. Chỉ dùng khi app đọc giờ sai: tua tới chỗ bất kỳ, gõ đúng giờ đang hiện trên hình (ví dụ 08:51:16)", shown, "Khớp giờ",
-              lambda: reply(self.calibrate_clock(shown.get())))
-        field("2. Gõ lệnh, ví dụ: cắt từ 8:51:03 đến 08h55p40s · 8h51-8h55 · 08:51 lấy 5 phút", command, "Cắt",
-              lambda: self.cut_by_clock(command.get(), reply))
-        answer = tk.Label(win, bg=BG, fg=TEXT, font=FONT, anchor="w", justify="left", wraplength=int(330 * self.k))
-        answer.pack(fill="x", padx=12, pady=12)
+        def entry(parent, var, action, **pack):
+            box = tk.Entry(parent, textvariable=var, bg=PANEL2, fg=TEXT, insertbackground=TEXT, relief="flat",
+                           font=FONT_B, width=10)
+            box.pack(ipady=4, **pack)
+            box.bind("<Return>", lambda e: action())
+
+        def row():
+            frame = tk.Frame(win, bg=BG)
+            frame.pack(fill="x", padx=12, pady=(2, 0))
+            return frame
+
+        def fold(title):
+            """Mục thu gọn: bấm tiêu đề để mở / đóng."""
+            body = tk.Frame(win, bg=BG)
+            head = flat_button(win, "▸ " + title, lambda: toggle())
+            head.pack(fill="x", padx=12, pady=(8, 0))
+
+            def toggle():
+                opened = bool(body.winfo_manager())
+                body.pack_forget() if opened else body.pack(fill="x", after=head)
+                head.config(text=("▸ " if opened else "▾ ") + title)
+
+            return body
 
         def reply(message):
             answer.config(text=message)
 
-        self.ocr_buttons(win, reply)
-        tk.Label(win, text="3. Xuất nhiều đoạn: mỗi dòng một khung giờ. Mỗi đoạn thành một file đặt tên theo giờ.",
-                 bg=BG, fg=MUTED, font=FONT, anchor="w", justify="left",
-                 wraplength=int(330 * self.k)).pack(fill="x", padx=12, pady=(4, 4), before=answer)
-        lines = tk.Text(win, height=5, bg=PANEL2, fg=TEXT, insertbackground=TEXT, relief="flat", font=FONT)
-        lines.pack(fill="x", padx=12, before=answer)
+        def cut():
+            text = quick.get().strip()
+            if not text:
+                first, last = start.get().strip(), end.get().strip()
+                text = f"{first} {last}" if last.startswith("lấy") else f"{first} đến {last}"
+            for shot in shots:
+                shot.config(image="", text="")
+            self.cut_by_clock(text, reply, show_ends)
+
+        def show_ends(clip, lo, hi, times):
+            for shot, name, t, value in zip(shots, ("Đầu", "Cuối"), (lo, max(hi - 0.1, lo)), times):
+                data = frame_png(self.tools.ffmpeg, clip.path, t, int(160 * self.k), int(90 * self.k))
+                shot.photo = tk.PhotoImage(master=win, data=data) if data else None
+                shot.config(image=shot.photo or "", compound="top",
+                            text=f"{name}: {'không đọc được' if value is None else clock_text(value)}")
+
+        def read_now():
+            spot = self.clock_spot()
+            if not spot:
+                return reply("Chưa có video trên V1.")
+            clip, at = spot
+
+            def done(value):
+                now.config(text="Giờ trên hình: " + ("không đọc được" if value is None else clock_text(value)))
+                reply("")
+
+            self.ocr_run(clip, lambda reader: reader.clock(at), done, reply)
+
+        now = tk.Label(win, text="Giờ trên hình: chưa đọc", bg=BG, fg=ACCENT, font=FONT_B, anchor="w")
+        now.pack(fill="x", padx=12, pady=(4, 2))
+        tools = row()
+        for text, action in (("Đọc giờ", read_now), ("Khoanh vùng", lambda: self.ocr_pick(reply)),
+                             ("Dừng", self.ocr_cancel)):
+            flat_button(tools, text, action, padx=4).pack(side="left", expand=True, fill="x", padx=1)
+        span = row()
+        for text, var in (("Từ", start), ("Đến", end)):
+            tk.Label(span, text=text, bg=BG, fg=MUTED, font=FONT).pack(side="left", padx=(0, 4))
+            entry(span, var, cut, side="left", expand=True, fill="x", padx=(0, 8))
+        label(win, "Hoặc gõ nhanh, ví dụ: 08:51 lấy 5 phút")
+        entry(win, quick, cut, fill="x", padx=12)
+        flat_button(win, "Cắt", cut, accent=True).pack(fill="x", padx=12, pady=(8, 0))
+
+        def scan_all():
+            spot = self.clock_spot()
+            self.ocr_scan(spot[0], reply) if spot else reply("Chưa có video trên V1.")
+
+        flat_button(win, "Quét toàn bộ: tìm giờ bị nhảy / chèn", scan_all).pack(fill="x", padx=12, pady=(6, 0))
+        answer = label(win, "")
+        ends = row()
+        shots = [tk.Label(ends, bg=BG, fg=TEXT, font=FONT) for _ in range(2)]
+        for shot in shots:
+            shot.pack(side="left", expand=True)
+
+        many = fold("Xuất nhiều đoạn")
+        label(many, "Mỗi dòng một khung giờ, mỗi đoạn thành một file.")
+        lines = tk.Text(many, height=4, bg=PANEL2, fg=TEXT, insertbackground=TEXT, relief="flat", font=FONT)
+        lines.pack(fill="x", padx=12)
         self.range_box = lines
         lines.insert("1.0", self.ranges_text)
         lines.bind("<KeyRelease>", lambda e: self.keep_ranges())
         lines.bind("<<Paste>>", lambda e: self.after(20, self.keep_ranges))
-        lines.bind("<ButtonRelease-1>", lambda e: reply(self.view_range(False)))
-        marks = tk.Frame(win, bg=BG)
-        marks.pack(fill="x", padx=12, pady=(6, 0), before=answer)
-        for text, action in (("Đầu đoạn (I)", self.range_in), ("Cuối đoạn (O)", self.range_out)):
-            flat_button(marks, text, action, padx=6).pack(side="left", expand=True, fill="x", padx=1)
-        flat_button(win, "▶ Xem đoạn ở dòng đang chọn", lambda: reply(self.view_range(True))).pack(
-            fill="x", padx=12, pady=(6, 0), before=answer)
-        flat_button(win, "Xuất từng đoạn", lambda: self.export_ranges(lines.get("1.0", "end"), reply),
-                    accent=True).pack(fill="x", padx=12, pady=(6, 0), before=answer)
+        for text, action in (("Đầu đoạn (I)", self.range_in), ("Cuối đoạn (O)", self.range_out),
+                             ("Xem nhanh (ước lượng)", lambda: reply(self.view_range(True)))):
+            flat_button(many, text, action).pack(fill="x", padx=12, pady=(4, 0))
+        fast = tk.BooleanVar(win, value=False)
+        tk.Checkbutton(many, text="Nhanh (không nén, đầu đoạn có thể lệch vài giây)", variable=fast, bg=BG,
+                       fg=TEXT, selectcolor=PANEL2, activebackground=BG, activeforeground=TEXT, font=FONT, bd=0,
+                       highlightthickness=0, anchor="w",
+                       command=lambda: setattr(self, "range_fast", fast.get())).pack(fill="x", padx=12, pady=(4, 0))
+        fast.set(self.range_fast)
+        flat_button(many, "Xuất từng đoạn", lambda: self.export_ranges(lines.get("1.0", "end"), reply),
+                    accent=True).pack(fill="x", padx=12, pady=(6, 0))
+
+        more = fold("Nâng cao: khớp giờ bằng tay")
+        label(more, "Chỉ dùng khi đọc sai: gõ giờ đang hiện trên hình.")
+        calibrate = lambda: reply(self.calibrate_clock(shown.get()))
+        entry(more, shown, calibrate, fill="x", padx=12)
+        flat_button(more, "Khớp giờ", calibrate).pack(fill="x", padx=12, pady=(4, 0))
+
+        def clear():
+            spot = self.clock_spot()
+            if spot:
+                self.clocks.pop(spot[0].path, None)
+            reply("Đã xoá giờ khớp tay, app sẽ đọc giờ trên hình.")
+
+        flat_button(more, "Xoá giờ đã khớp", clear).pack(fill="x", padx=12, pady=(4, 0))
         spot = self.clock_spot()
-        if spot and self.clock_base(spot[0]) is not None:
-            base = self.clock_base(spot[0])
-            shown.set(clock_text(base + spot[1]))
-            reply(f"✓ Đã có giờ: file này từ {clock_text(base)} đến {clock_text(base + spot[0].src_dur)}. "
-                  "Nếu giờ trên hình khác thì gõ lại ở bước 1.")
+        if spot and spot[0].path in self.clocks:
+            reply("Video này đang dùng giờ khớp tay (xem mục Nâng cao).")
+        elif spot and (spot[0].path in self.ocr_boxes or load_box()):
+            read_now()
 
     def clock_base(self, clip):
         """Giờ trong ngày tại giây 0 của file: ưu tiên giờ người dùng khớp, sau đó tới tên file."""
@@ -221,6 +306,17 @@ class ClockMixin(OcrClockMixin):
                     for (lo, hi), (first, last) in zip(spans, wanted) if hi - lo >= 0.1]
             if len(jobs) != len(wanted):
                 return reply("Có dòng nằm ngoài video, chưa xuất gì.")
+            if "ranges" in self.tasks:
+                return reply("Đang xuất rồi, đợi xong hoặc bấm Dừng.")
+            stop = self.range_stop = threading.Event()
+
+            def halt():
+                stop.set()
+                for proc in list(self.procs):
+                    if getattr(proc, "ranges", False) and proc.poll() is None:
+                        proc.kill()
+
+            self.busy_start("ranges", "Đang xuất từng đoạn", halt)
             threading.Thread(target=self.run_ranges, args=(clip.path, jobs), daemon=True).start()
             reply(f"Đang xuất {len(jobs)} đoạn vào thư mục của video gốc…")
 
@@ -239,19 +335,28 @@ class ClockMixin(OcrClockMixin):
     def run_ranges(self, path, jobs):
         done = 0
         for lo, hi, name in jobs:
-            if self.closing:
-                return
+            if self.closing or self.range_stop.is_set():
+                break
             target, n = path.with_name(f"{name}.mp4"), 2
             while target.exists():  # không ghi đè file đã có
                 target, n = path.with_name(f"{name} ({n}).mp4"), n + 1
             proc = subprocess.Popen(
                 [self.tools.ffmpeg, "-v", "error", "-n", *self.tools.probe_opts, "-ss", f"{lo:.3f}", "-i", str(path), "-t", f"{hi - lo:.3f}",
-                 "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-c:a", "aac", str(target)],
+                 "-map", "0:v:0", "-map", "0:a:0?",
+                 *(["-c:v", "copy"] if self.range_fast else ["-c:v", "libx264", "-crf", "18", "-preset", "veryfast"]),
+                 "-c:a", "aac", str(target)],
                 creationflags=NO_WINDOW)
+            proc.ranges = True
             self.procs.add(proc)
-            done += proc.wait() == 0
+            ok = proc.wait() == 0
+            done += ok
+            if not ok:
+                target.unlink(missing_ok=True)  # không để lại file dở
             self.procs.discard(proc)
-            self.q.put(("motion_step", f"Đã xuất {done}/{len(jobs)} đoạn: {target.name}"))
+            self.q.put(("busy", ("ranges", done / len(jobs))))
+            self.q.put(("motion_step", f"Đã xuất {done}/{len(jobs)} đoạn: {target.name}" if ok else
+                        "Dừng hoặc lỗi khi xuất. Kiểm tra dung lượng ổ đĩa rồi thử lại."))
+        self.q.put(("busy_end", "ranges"))
 
     def clock_spot(self):
         """(clip V1 dưới đầu phát, giây trong file gốc) hoặc None."""
@@ -270,7 +375,7 @@ class ClockMixin(OcrClockMixin):
         first = self.clocks[clip.path]
         return f"Đã khớp. File này từ {clock_text(first)} đến {clock_text(first + clip.src_dur)}."
 
-    def cut_by_clock(self, text, reply):
+    def cut_by_clock(self, text, reply, shown=None):
         spot, wanted = self.clock_spot(), parse_command(text)
         if not spot:
             return reply("Chưa có video trên V1.")
@@ -289,6 +394,13 @@ class ClockMixin(OcrClockMixin):
             self.changed()
             self.zoom_fit()
             reply(f"Đã cắt theo giờ {how}. Kiểm tra đầu, cuối rồi bấm Xuất…; Ctrl+Z để lấy lại.")
+            if shown is None:
+                return
+            base = self.clocks.get(clip.path)
+            if base is not None:
+                return shown(clip, lo, hi, [int(base + lo), int(base + hi - 0.1)])
+            self.ocr_run(clip, lambda r: [r.clock(lo), r.clock(max(hi - 0.1, lo))],
+                         lambda times: shown(clip, lo, hi, times), reply)
 
         base = self.clocks.get(clip.path)
         if base is None:

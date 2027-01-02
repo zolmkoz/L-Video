@@ -178,10 +178,11 @@ class DetectMixin:
             self.status.set("Đang quét rồi." if self.motion_busy else "Cần có clip và chọn ít nhất một loại.")
             return
         if find_model() is None:
-            self.status.set(f"Thiếu file assets/{MODEL}.")
+            self.status.set(f"Thiếu {MODEL}: chép file vào thư mục assets rồi build lại.")
             return
         self.motion_busy, self.detect_stop = True, threading.Event()
         spans = [(c.path, c.src_in, c.dur) for c in clips]
+        self.busy_start("ai", "Đang nhận dạng AI", self.stop_detect)
         args = (self.project, spans, wanted, self.detect_stop)
         threading.Thread(target=self.run_detect, args=args, daemon=True).start()
 
@@ -190,10 +191,11 @@ class DetectMixin:
         try:
             detector = Detector(find_model())
         except Exception as e:  # thiếu onnxruntime/numpy hoặc mô hình hỏng
-            self.q.put(("motion_step", f"Không chạy được AI: {e}"))
+            self.q.put(("motion_step", f"Không chạy được AI: {e}. Cài onnxruntime-directml và numpy rồi build lại."))
+            self.q.put(("busy_end", "ai"))
             self.motion_busy = False
             return
-        total, done, began = sum(d for _, _, d in spans) or 1.0, 0.0, time.monotonic()
+        total, done = sum(d for _, _, d in spans) or 1.0, 0.0
         shown = [None]
         for n, (path, start, dur) in enumerate(spans, 1):
             if self.closing or stop.is_set():
@@ -201,13 +203,12 @@ class DetectMixin:
 
             def progress(seconds, n=n, path=path, done=done, dur=dur):
                 part = min((done + min(seconds, dur)) / total, 1.0)
+                self.q.put(("busy", ("ai", part)))
                 percent = int(part * 100)
                 if percent == shown[0]:
                     return
                 shown[0] = percent
-                left = (time.monotonic() - began) * (1 - part) / part if part > 0.02 else None
-                eta = "" if left is None else f" · còn khoảng {int(left // 60)} phút {int(left % 60):02d} giây"
-                self.q.put(("motion_step", f"AI ({detector.device}) {percent}%{eta} · {n}/{len(spans)}: {path.name}"))
+                self.q.put(("motion_step", f"AI ({detector.device}) · {n}/{len(spans)}: {path.name}"))
 
             progress(0)
             try:
@@ -217,4 +218,5 @@ class DetectMixin:
             except Exception:  # một file lỗi không làm dừng cả lượt quét
                 failed += 1
             done += dur
+        self.q.put(("busy_end", "ai"))
         self.q.put(("motion_done", (project, found, failed)))

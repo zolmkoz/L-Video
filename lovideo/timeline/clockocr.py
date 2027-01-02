@@ -13,7 +13,6 @@ from pathlib import Path
 from lovideo.config import NO_WINDOW
 from lovideo.ffmpeg.probe import frame_png
 from lovideo.paths import search_dirs
-from lovideo.timeline.widgets import flat_button
 
 MODEL, DAY = "ocr_rec.onnx", 86400
 # chữ OSD hay bị đọc ":" thành "/" hoặc làm rơi mất; phần chặn cuối để không bắt nhầm chữ số của ngày
@@ -45,12 +44,16 @@ def auto_box(reader):
                         value = reader.clock(0.0)
                         # đồng hồ thật phải đổi sau vài giây, dòng chữ đứng yên thì không
                         if value is not None and reader.clock(3.0) not in (None, value):
-                            # chữ bị cắt mép hay đọc nhầm số: nới ra mà khác thì bỏ
-                            box = reader.box
-                            reader.box = (max(x - .012, 0), y, width + .024, box[3])
-                            if reader.clock(0.0) == value:
-                                return box
+                            # chữ bị cắt mép (nửa dưới số 8 thành số 0) thì nới ra sẽ đọc khác: bỏ.
+                            # Cần ít nhất một vùng nới ra cùng giờ và không vùng nào đọc ra giờ khác.
+                            box, others = reader.box, []
+                            for pad in (.006, .012, .025):
+                                top = max(y - pad / 2, 0)
+                                reader.box = (max(x - pad, 0), top, width + 2 * pad, box[3] + y - top + pad)
+                                others.append(reader.clock(0.0))
                             reader.box = box
+                            if value in others and all(v in (None, value) for v in others):
+                                return box
                     x += step
     return None
 
@@ -124,6 +127,51 @@ class Reader:
         return None
 
 
+def segments(samples, slack=2):
+    """samples: [(giây trong file, giờ đọc được)]. Chia thành các đoạn giờ chạy liền mạch.
+    Một lần đọc lệch đơn lẻ bị coi là đọc nhầm; phải hai lần liên tiếp khớp nhau mới tính là nhảy giờ."""
+    def fits(a, b):
+        return abs((b[1] - a[1] + DAY // 2) % DAY - DAY // 2 - (b[0] - a[0])) <= slack
+
+    parts, pending = [], None
+    for sample in samples:
+        if parts and fits(parts[-1][1], sample):
+            parts[-1][1], pending = sample, None
+        elif pending and fits(pending, sample):
+            parts.append([pending, sample])
+            pending = None
+        else:
+            pending = sample
+    return parts
+
+
+def scan(reader, dur, progress):
+    """Đọc giờ mỗi giây bằng một lượt giải mã, trả về [(giây, giờ)]."""
+    cmd = [reader.ffmpeg, "-v", "error", *reader.probe_opts, "-i", str(reader.path), "-vf", "fps=1",
+           "-f", "image2pipe", "-c:v", "ppm", "-"]
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            creationflags=NO_WINDOW)
+    found, n, np = [], 0, reader.np
+    try:
+        while proc.stdout.readline().strip() == b"P6":
+            width, height = map(int, proc.stdout.readline().split())
+            proc.stdout.readline()
+            data = proc.stdout.read(width * height * 3)
+            if len(data) < width * height * 3:
+                break
+            reader.frames = {float(n): np.frombuffer(data, np.uint8).reshape(height, width, 3)}
+            value = reader.clock(float(n))  # ném lỗi khi người dùng bấm Dừng
+            if value is not None:
+                found.append((n, value))
+            n += 1
+            progress(min(n / max(dur, 1), 1.0))
+    finally:
+        proc.kill()
+        proc.stdout.close()
+        proc.wait()
+    return found
+
+
 def find_time(read, dur, target):
     """Giây trong file của khung đầu tiên có giờ >= target (giây trong ngày).
     read(t) trả về giờ đọc được hoặc None. File phải ngắn hơn 24 giờ."""
@@ -187,14 +235,6 @@ class OcrClockMixin:
     ocr_busy = False
     ocr_stop = None
 
-    def ocr_buttons(self, win, reply):
-        if not hasattr(self, "ocr_boxes"):
-            self.ocr_boxes = {}
-        row = tk.Frame(win, bg=win["bg"])
-        row.pack(fill="x", padx=12, pady=(6, 0))
-        flat_button(row, "Khoanh vùng giờ", lambda: self.ocr_pick(reply)).pack(side="left", expand=True, fill="x")
-        flat_button(row, "Dừng đọc", self.ocr_cancel).pack(side="left", expand=True, fill="x", padx=(4, 0))
-
     def ocr_cancel(self):
         if self.ocr_stop is not None:
             self.ocr_stop.set()
@@ -243,7 +283,7 @@ class OcrClockMixin:
         """Chạy work(reader) ở luồng riêng, xong thì gọi done(kết quả) ở luồng giao diện."""
         model, box = find_model(), self.ocr_boxes.get(clip.path)
         if model is None:
-            return reply("Thiếu ocr_rec.onnx trong assets.")
+            return reply("Thiếu ocr_rec.onnx: chép file vào thư mục assets rồi build lại.")
         if self.ocr_busy:
             return reply("Đang đọc giờ, đợi một chút.")
         self.ocr_busy, result, stop = True, [], threading.Event()
@@ -270,15 +310,48 @@ class OcrClockMixin:
             if thread.is_alive():
                 return self.after(100, poll)
             self.ocr_busy = False
+            self.busy_end("ocr")
             ok, value = result[0]
             if stop.is_set():
                 return reply("Đã dừng.")
             done(value) if ok else reply(value)
 
         reply("Đang đọc giờ trên hình…")
+        self.busy_start("ocr", "Đang đọc giờ", stop.set)
         thread = threading.Thread(target=job, daemon=True)
         thread.start()
         poll()
+
+    def ocr_scan(self, clip, reply):
+        """Quét cả file, báo các chỗ giờ bị nhảy hoặc chèn."""
+        def work(reader):
+            shown = [None]
+
+            def progress(part):
+                if int(part * 100) != shown[0]:
+                    shown[0] = int(part * 100)
+                    self.q.put(("busy", ("ocr", part)))
+
+            found = scan(reader, clip.src_dur, progress)
+            return len(found), segments(found)
+
+        def done(result):
+            count, parts = result
+            if not parts:
+                return reply("Không đọc được giờ. Hãy khoanh lại vùng giờ rồi quét lại.")
+            missed = max(int(clip.src_dur) - count, 0)
+
+            def hms(v):
+                return f"{v // 3600:02d}:{v // 60 % 60:02d}:{v % 60:02d}"
+
+            rows = [f"{a // 60}:{a % 60:02d}–{b // 60}:{b % 60:02d} trong file: {hms(x)} → {hms(y)}"
+                    for (a, x), (b, y) in parts[:12]]
+            head = ("✓ Giờ chạy liền mạch." if len(parts) == 1 else
+                    f"⚠ Giờ bị nhảy: {len(parts)} đoạn. Xem kỹ các chỗ nối trước khi cắt.")
+            note = f"\nKhông đọc được khoảng {missed} giây." if missed > 2 else ""
+            reply("\n".join([head, *rows]) + ("\n…" if len(parts) > 12 else "") + note)
+
+        self.ocr_run(clip, work, done, reply)
 
     def ocr_spans(self, clip, wanted, done, reply):
         """wanted: [(giờ đầu, giờ cuối)] → done([(giây đầu, giây cuối trong file)])."""

@@ -51,6 +51,9 @@ class UiTestCase(unittest.TestCase):
         cls.patches = [
             mock.patch("lovideo.config.SETTINGS", tmp / "settings.json"),
             mock.patch("lovideo.app.history.HISTORY", tmp / "history.json"),
+            mock.patch("lovideo.timeline.projectio.AUTOSAVE", tmp / "tu_luu.json"),  # không đụng bản tự lưu thật
+            mock.patch("lovideo.timeline.clockocr.SAVED", tmp / "ocr.json"),
+            mock.patch.object(messagebox, "askyesno", lambda *a, **k: False),
             mock.patch.object(messagebox, "showerror", lambda *a, **k: cls.shown.append(a)),
             mock.patch.object(messagebox, "showinfo", lambda *a, **k: cls.shown.append(a)),
             mock.patch.object(messagebox, "askyesnocancel", lambda *a, **k: False),

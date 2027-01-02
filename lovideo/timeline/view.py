@@ -4,6 +4,7 @@ import math
 import tkinter as tk
 
 from lovideo.timeline.constants import (
+    FONT_B,
     ACCENT, CLIP_BG, FONT, GRAINS, MAX_PPS, MIN_PPS, MUTED, RULER_BG, TEXT, TICK_STEPS, TRACK_BAND,
 )
 from lovideo.timeline.model import UPPER_TRACKS, canvas_size, fmt, parse_time
@@ -91,6 +92,9 @@ class ViewMixin:
             c.create_text(x + 4, ruler * 0.4, text=label, anchor="w", fill="#b9b9b9", font=FONT)
             t += step
         self.thumbs.begin_frame()
+        if pr.empty:
+            c.create_text((lo + hi) / 2, (ruler + vh) / 2, fill=TEXT, font=FONT_B,
+                          text="Kéo video vào đây, hoặc bấm “Nhập” ở khung Tệp")
         for track in (0, *UPPER_TRACKS):
             top, track_h = self.track_top(track), self.lane_h(track) * k
             if not self.lane_shown(track):

@@ -30,7 +30,10 @@ from lovideo.timeline.zoomview import ZoomMixin
 from lovideo.util import open_file
 
 
-class TimelineWindow(MediaMixin, LayoutMixin, ViewMixin, EditMixin, PlaybackMixin, ProjectMixin, MarkMixin, ZoomMixin, AudioMixin, OutputMixin, TitleMixin, MotionMixin, DetectMixin, BoxMixin, DockMixin, ClockMixin,
+from lovideo.timeline.feedback import BusyMixin
+
+
+class TimelineWindow(BusyMixin, MediaMixin, LayoutMixin, ViewMixin, EditMixin, PlaybackMixin, ProjectMixin, MarkMixin, ZoomMixin, AudioMixin, OutputMixin, TitleMixin, MotionMixin, DetectMixin, BoxMixin, DockMixin, ClockMixin,
                      tk.Toplevel):
     """Cửa sổ chỉnh sửa. `tools` do app cung cấp: ffmpeg, probe, probe_opts, frame, base_cmd, h264, fit_filter, FIT_MODES,
     export(clips, shape, side, fit) -> (ok, thông báo), tuỳ chọn open_file."""
@@ -147,6 +150,10 @@ class TimelineWindow(MediaMixin, LayoutMixin, ViewMixin, EditMixin, PlaybackMixi
                 self.seek_later()
             elif kind == "ai_boxes":
                 self.show_boxes(data)
+            elif kind == "busy":
+                self.busy_update(*data)
+            elif kind == "busy_end":
+                self.busy_end(data)
             elif kind == "motion_step":
                 self.status.set(data)
             elif kind == "motion_done":

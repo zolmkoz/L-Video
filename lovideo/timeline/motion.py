@@ -32,21 +32,32 @@ class MotionMixin:
         if self.motion_busy or not clips:
             self.status.set("Đang dò rồi, đợi chút." if self.motion_busy else "Timeline chưa có clip để dò.")
             return
-        self.motion_busy = True
+        self.motion_busy, self.motion_stop = True, threading.Event()
+        self.busy_start("motion", "Đang dò chuyển động", self.stop_motion)
         args = (self.project, [(c.path, c.src_in, c.dur) for c in clips], LEVELS[level])
         threading.Thread(target=self.run_motion, args=args, daemon=True).start()
+
+    def stop_motion(self):
+        self.motion_stop.set()
+        for proc in list(self.procs):
+            if getattr(proc, "motion", False) and proc.poll() is None:
+                proc.kill()
 
     def run_motion(self, project, spans, ratio):
         found, failed = [], 0
         for n, (path, start, dur) in enumerate(spans, 1):
             if self.closing:
                 return
+            if self.motion_stop.is_set():
+                break
+            self.q.put(("busy", ("motion", (n - 1) / len(spans))))
             self.q.put(("motion_step", f"Đang dò chuyển động {n}/{len(spans)}: {path.name}…"))
             cmd = [self.tools.ffmpeg, "-v", "error", *self.tools.probe_opts, "-ss", f"{start:.3f}",
                    "-t", f"{dur:.3f}", "-i", str(path), "-an", "-vf", FILTER, "-f", "null", "-"]
             try:
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL, text=True, creationflags=NO_WINDOW)
+                proc.motion = True
                 self.procs.add(proc)
                 found += [(path, start + t) for t in events(proc.stdout, ratio)]
                 proc.stdout.close()
@@ -54,6 +65,7 @@ class MotionMixin:
                 self.procs.discard(proc)
             except (OSError, ValueError):
                 failed += 1
+        self.q.put(("busy_end", "motion"))
         self.q.put(("motion_done", (project, found, failed)))
 
     def finish_motion(self, project, found, failed):

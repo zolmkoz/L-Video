@@ -10,6 +10,9 @@ from lovideo.timeline.model import OUT_SHAPES, OUT_SIDES
 from lovideo.timeline.widgets import Choice, DarkScroll, Slider, flat_button
 
 
+from lovideo.timeline.feedback import TIPS, add_tip
+
+
 class LayoutMixin:
     """Dựng các widget của cửa sổ chỉnh sửa."""
 
@@ -23,6 +26,8 @@ class LayoutMixin:
         self.status = tk.StringVar(value="Thêm clip để bắt đầu: bấm ‘+ Thêm clip…’ hoặc ‘Thêm file đã tick’.")
         tk.Label(shell, textvariable=self.status, bg=BG, fg=MUTED, font=FONT, anchor="w", justify="left",
                  wraplength=int(1100 * k)).pack(side="bottom", fill="x", padx=10, pady=(3, 5))
+
+        self.build_busy(shell)
 
         # ---- thanh trên cùng
         top = tk.Frame(shell, bg=PANEL, height=int(54 * k))
@@ -46,6 +51,8 @@ class LayoutMixin:
         for text, command in (("Lưu dự án", self.save_project), ("Mở dự án", self.open_project)):
             button = flat_button(top, text, command)
             button.icon_only = True
+        if text in TIPS:
+            add_tip(button, TIPS[text])
             button.pack(side="right", padx=(0, 6), pady=7)
 
         # ---- vùng giữa: xem trước (rộng) | thông tin (hẹp); và timeline bên dưới
@@ -181,18 +188,23 @@ class LayoutMixin:
                               ("Cắt phải (W)", lambda: self.op_trim("right")), ("Xoá (Del)", self.op_delete)):
             self.icon_button(tools, text, command)
         tk.Frame(tools, bg=EDGE, width=1).pack(side="left", fill="y", padx=6, pady=4)
-        flat_button(tools, "↶", self.op_undo, padx=9).pack(side="left", padx=(0, 5))
-        flat_button(tools, "↷", self.op_redo, padx=9).pack(side="left")
+        for text, command in (("↶", self.op_undo), ("↷", self.op_redo)):
+            button = flat_button(tools, text, command, padx=9)
+            button.pack(side="left", padx=(0, 5))
+            add_tip(button, TIPS[text])
         tk.Frame(tools, bg=EDGE, width=1).pack(side="left", fill="y", padx=6, pady=4)
         self.snap_btn = flat_button(tools, "Hít mép: Bật", self.toggle_snap)
         self.snap_btn.config(fg=ACCENT)
+        add_tip(self.snap_btn, TIPS["snap"])
         self.snap_btn.pack(side="left", padx=(0, 5))
         self.icon_button(tools, "Ghim (M)", self.add_mark)
         self.icon_button(tools, "Danh sách mốc", self.open_marks)
         level = Choice(tools, list(LEVELS), width=10, command=lambda: self.scan_motion(level.get()))
         level.set("Dò động ▸")
         level.pack(side="left", padx=5)
-        flat_button(tools, "Vừa khít", self.zoom_fit).pack(side="right")
+        fit = flat_button(tools, "Vừa khít", self.zoom_fit)
+        fit.pack(side="right")
+        add_tip(fit, TIPS["fit"])
         flat_button(tools, "＋", lambda: self.zoom(1.5), padx=9).pack(side="right", padx=(4, 6))
         self.zoom_slider = Slider(tools, 0, 100, command=self.zoom_slider_moved, width=int(120 * k))
         self.zoom_slider.set(self.slider_of(self.pps))

@@ -17,3 +17,12 @@ class ClockOcrTest(unittest.TestCase):
     def test_outside_video(self):
         with self.assertRaises(ValueError):
             find_time(lambda t: int(1000 + t), 60, 5000)
+
+
+class SegmentsTest(unittest.TestCase):
+    def test_jump_and_misread(self):
+        from lovideo.timeline.clockocr import segments
+        samples = [(t, 1000 + t) for t in range(10)] + [(t, 5000 + t) for t in range(10, 20)]
+        samples[4] = (4, 77)  # một lần đọc nhầm
+        self.assertEqual(len(segments(samples)), 2)
+        self.assertEqual(len(segments(samples[:10])), 1)

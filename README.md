@@ -86,6 +86,11 @@ Mỗi mục là một khối trên layer chữ: kéo để dời, kéo mép đ�
 - **Nhận dạng AI**: tìm người, xe máy, ô tô, xe buýt/tải đang di chuyển.
 - **Khung AI**: vẽ ô quanh đối tượng trên khung xem trước, không ghi vào file xuất.
 - **Cắt theo giờ**: gõ đoạn cần lấy (`21:11:11 lấy 2 phút`) rồi bấm **Cắt**, app đọc giờ in trên hình (OCR). Đọc sai thì **Khoanh vùng giờ**, hoặc tự khớp giờ ở ô 1. Giờ trên hình phải chạy tiến; video bị chèn đoạn hay chỉnh lùi giờ có thể bị cắt sai, hãy xem lại kết quả.
+- **Xem lại & cắt theo giờ** (nhóm CAMERA ở thanh bên) mở timeline kèm sẵn bảng cắt.
+- **Quét toàn bộ** đọc giờ mỗi giây và báo các chỗ giờ bị nhảy. Đoạn chèn ngắn khoảng 1 giây có thể lọt; đây không phải công cụ giám định.
+- **Xuất nhiều đoạn** mặc định cắt chính xác (có nén). Tick **Nhanh** để không nén, đầu đoạn có thể lệch vài giây.
+- Việc chạy lâu (AI, dò động, đọc giờ, xuất đoạn) có thanh tiến độ và nút **Dừng** ở đáy cửa sổ.
+- Lỗi của bản exe được ghi vào `%USERPROFILE%\lo_video_loi.log`.
 - Dự án được tự lưu tạm mỗi 30 giây, app hỏi khôi phục nếu lần trước bị tắt ngang.
 - `M` ghim mốc kèm ghi chú; **Xuất đoạn đã ghim…** cắt ra từ file gốc.
 
@@ -225,11 +230,15 @@ tests/             kiểm thử
 assets/            file đi kèm
 ```
 
-Chạy test (cần `ffmpeg` trong PATH, thiếu thì một số test bị bỏ qua):
+### Kiểm thử tự động
 
 ```powershell
-py -3.14 -m unittest discover -s tests -t .
+powershell -ExecutionPolicy Bypass -File .\test.ps1
 ```
+
+Cần Python 3.14, `numpy`, `onnxruntime` và `ffmpeg` (trong PATH hoặc `assets`). Một số test mở cửa sổ thật, đừng bấm chuột vào đó khi đang chạy. Test dùng thư mục tạm, không đụng cài đặt và dự án của bạn. Thiếu `libmpv` thì các test phát video được bỏ qua.
+
+Trên GitHub, `.github/workflows/test.yml` tự chạy test mỗi lần `push`; xem kết quả ở tab **Actions**.
 
 Không nên đưa `__pycache__/`, `build/`, `dist/`, `*.spec`, `ffmpeg.exe`, `libmpv-2.dll` vào git.
 
